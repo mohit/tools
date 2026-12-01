@@ -66,19 +66,12 @@ function check(cond, message) {
 const tmp = mkdtempSync(path.join(os.tmpdir(), "aos-e2e-"));
 const port = await freePort();
 const deadPort = await freePort();
-const server = spawn(
-  "uv",
-  ["run", "--quiet", "python", "amazon_orders_server.py", "serve", "--port", String(port), "--export-delay", "0",
-    "--db", path.join(tmp, "amazon.duckdb"), "--raw-dir", path.join(tmp, "raw"), "--curated-dir", path.join(tmp, "curated")],
-  { cwd: SERVER_DIR, env: { ...process.env, AMAZON_SYNC_TOKEN: TOKEN }, stdio: ["ignore", "inherit", "inherit"] },
-);
 const base = `http://127.0.0.1:${port}`;
 const api = async (p) => (await fetch(`${base}${p}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json();
 
 let context;
+let server;
 try {
-  await waitFor(async () => fetch(`${base}/v1/health`).then((r) => r.ok).catch(() => false), "server");
-
   context = await chromium.launchPersistentContext(path.join(tmp, "profile"), {
     channel: "chromium",
     headless: true,
@@ -94,6 +87,18 @@ try {
 
   const sw = context.serviceWorkers()[0] || (await context.waitForEvent("serviceworker"));
   const extId = new URL(sw.url()).host;
+  // The server only accepts the pinned extension origin, which is known once Chrome loads it.
+  server = spawn(
+    "uv",
+    ["run", "--quiet", "python", "amazon_orders_server.py", "serve", "--port", String(port), "--export-delay", "0",
+      "--db", path.join(tmp, "amazon.duckdb"), "--raw-dir", path.join(tmp, "raw"), "--curated-dir", path.join(tmp, "curated")],
+    {
+      cwd: SERVER_DIR,
+      env: { ...process.env, AMAZON_SYNC_TOKEN: TOKEN, AMAZON_SYNC_ALLOWED_ORIGINS: `chrome-extension://${extId}` },
+      stdio: ["ignore", "inherit", "inherit"],
+    },
+  );
+  await waitFor(async () => fetch(`${base}/v1/health`).then((r) => r.ok).catch(() => false), "server");
   const ui = await context.newPage();
   await ui.goto(`chrome-extension://${extId}/ui/popup.html`);
   const send = (msg) => ui.evaluate((m) => chrome.runtime.sendMessage(m), msg);
@@ -144,6 +149,6 @@ try {
   console.log("E2E PASSED");
 } finally {
   if (context) await context.close();
-  server.kill();
+  if (server) server.kill();
   rmSync(tmp, { recursive: true, force: true });
 }

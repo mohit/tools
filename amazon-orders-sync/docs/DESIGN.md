@@ -117,8 +117,13 @@ whichever arrives first.
 - Order data only ever goes to your server. There's no third-party service and no analytics.
 - Tailnet ACLs are the main boundary. `tailscale serve` adds TLS, and the server binds to
   `127.0.0.1` by default.
-- A bearer token is a second layer. It lives in the extension's local storage and is never
-  given to content scripts. An optional allow-list checks the `Tailscale-User-Login` header.
+- A bearer token is always required, tailnet or not: any other extension in the same browser
+  can reach the server (with host permission its GETs carry no `Origin`), so only a secret
+  keeps it out. The token lives in the extension's local storage and is never given to content
+  scripts. An optional allow-list checks the `Tailscale-User-Login` header.
+- Browser requests must come from an origin listed exactly in `AMAZON_SYNC_ALLOWED_ORIGINS`
+  (the installed extension's id). Other extensions and web pages get 403 and no CORS or
+  private-network headers.
 - Raw HTML snippets have `<script>`, `<style>`, `<iframe>` and `<svg>` removed and are capped
   at 200 KB per record. They include your name and address as Amazon shows them. You can turn
   them off in Settings.
