@@ -120,10 +120,10 @@ In your Google Cloud project:
 
 2. **Update GoogleAuthService.swift**:
    - Open `Services/GoogleAuthService.swift`
-   - Line 9: Replace `YOUR-GOOGLE-CLIENT-ID.apps.googleusercontent.com` with your Client ID
-   - Line 10: Replace the redirect URI with your iOS URL scheme
+   - Replace `YOUR-GOOGLE-CLIENT-ID.apps.googleusercontent.com` (`clientId`) with your Client ID
+   - Replace the redirect URI (`redirectUri`) with your iOS URL scheme
 
-   **Note**: For development purposes, you can use the client secret. For production, implement a backend server for OAuth.
+   **Note**: The app signs in with PKCE and needs no client secret. Do not add one to the app: anything compiled into the binary can be extracted.
 
 ### 5. Build and Test (5 minutes)
 
@@ -229,9 +229,8 @@ If you encounter issues:
 
 ## Security Reminders
 
-- **Never commit** your Google Client Secret to version control
-- **Use Keychain** for storing OAuth tokens in production
-- **Implement a backend** for OAuth token exchange in production
+- **Never put a client secret in the app**: use an iOS OAuth client, which signs in with PKCE alone
+- OAuth tokens are stored in the Keychain (this device only, excluded from backups), never in UserDefaults
 - **Review permissions** regularly to ensure you're only requesting what you need
 
 ---
