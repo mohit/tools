@@ -8,18 +8,23 @@ Works on **Firefox**, **Chrome/Chromium**, and **Safari**.
 
 - **Monitors Google Voice** for incoming SMS messages containing 2FA codes
 - **Smart code detection** - requires verification keywords to avoid false positives
-- **Suggestion popup** on websites - shows available codes near 2FA input fields
+- **Toolbar popup** - shows available codes; websites never see them until you fill one
 - **Source identification** - extracts sender name from message or contact
 - **Multiple code history** - keeps recent codes (last 15 minutes) for reference
-- **Click to fill** - non-intrusive, user-controlled autofill
+- **Click to fill** - the popup's Fill button fills the code into the current page's 2FA field
 
 ## How It Works
 
 1. Keep Google Voice open in a browser tab
 2. When you receive a verification SMS, the extension detects and extracts the code
 3. Navigate to a website requiring 2FA
-4. A popup appears near the code input field showing available codes
-5. Click a code to fill it in
+4. Click the extension icon in the toolbar
+5. Click **Fill on <site>** to fill the latest code into the page's code field
+
+Codes stay inside the extension. The script that runs on websites only detects code fields;
+it never renders codes into the page, and the background script releases codes only to the
+extension's own pages. A code reaches a website only when you click Fill (or paste it), and
+only if the tab is still on the origin the button named.
 
 ## Installation
 
@@ -71,13 +76,14 @@ manifest unchanged. Native Safari build and browser acceptance remain manual.
 1. **Open Google Voice** - Navigate to [voice.google.com](https://voice.google.com) and ensure you're logged in
 2. **Keep the tab open** - The extension monitors this tab for new messages
 3. **Request a 2FA code** - On any website that sends SMS verification
-4. **Look for the popup** - When you reach the code entry page, a suggestion box appears
-5. **Click to fill** - Select the code you want to use
+4. **Open the extension popup** - Click the toolbar icon on the code entry page
+5. **Click to fill** - Click **Fill on <site>**, or copy the code and paste it
 
 ### Extension Popup
 
 Click the extension icon in your toolbar to:
 - See the most recent code (large, easy to copy)
+- Fill the most recent code into the current page
 - View older codes from the last 15 minutes
 - Copy codes manually
 
@@ -98,7 +104,7 @@ The extension detects codes in messages containing keywords like:
 ├── build-safari.sh         # Safari converter helper script
 ├── background.js           # Coordinates between tabs, stores codes
 ├── content-google-voice.js # Monitors Google Voice for SMS codes
-├── content-2fa-detector.js # Detects 2FA fields, shows suggestion popup
+├── content-2fa-detector.js # Detects 2FA fields, fills a code chosen in the popup
 ├── popup.html/js           # Extension popup UI
 ├── icon.svg                # Extension icon
 └── test-2fa.html           # Test page for development
@@ -113,7 +119,7 @@ The extension detects codes in messages containing keywords like:
 3. Open Google Voice in another tab
 4. Send a test SMS to your Google Voice number:
    > Your verification code is 123456
-5. The code should appear in the test page's suggestion popup
+5. Open the extension popup on the test page and click **Fill**
 
 Run API compatibility tests with `node --test test-browser-compat.js test_patterns.js`.
 Generated Safari projects belong in `safari/` and are ignored by Git.
