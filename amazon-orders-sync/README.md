@@ -63,7 +63,9 @@ tailscale serve --bg 8765
 
 The server is then at `https://<machine>.<tailnet>.ts.net`. To keep it running across
 reboots, use [`server/launchd/com.mohit.tools.amazon-orders-server.plist`](server/launchd/com.mohit.tools.amazon-orders-server.plist)
-(reads the token from the login keychain).
+(reads the token from the login keychain). It logs to `~/Library/Logs/amazon-orders-server.log`
+through `serve --log-file`, which creates the file with mode 0600, refuses symlinks, and refuses
+a directory other accounts can write to.
 
 | Variable | Default | Purpose |
 |---|---|---|

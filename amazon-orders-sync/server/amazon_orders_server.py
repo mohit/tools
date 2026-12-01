@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import zlib
@@ -932,7 +933,64 @@ def config_from_args(args: argparse.Namespace) -> Config:
     return cfg
 
 
+def open_private_log(path: Path) -> int:
+    """Open ``path`` for appending without following a symlink at any point we act on.
+
+    The containing directory is opened once and checked through that descriptor: it must
+    belong to us and be unwritable by group and others, so no other account can plant an
+    entry in it. The file is created with O_EXCL at mode 0600; if it already exists it is
+    opened with O_NOFOLLOW, and the open descriptor must be a regular file we own with a
+    single link. Raises SystemExit instead of writing anywhere else.
+    """
+    path = Path(path).expanduser()
+    if not path.is_absolute():
+        raise SystemExit(f"--log-file must be an absolute path: {path}")
+    uid = os.geteuid()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        dst = os.fstat(dir_fd)
+        if dst.st_uid != uid or dst.st_mode & 0o022:
+            raise SystemExit(
+                f"refusing to log in {path.parent}: it must be owned by uid {uid} "
+                "and not writable by group or others"
+            )
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NOCTTY | os.O_CLOEXEC
+        try:
+            fd = os.open(path.name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            try:
+                fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=dir_fd)
+            except OSError as exc:
+                raise SystemExit(f"refusing to open log {path}: {exc}") from None
+    finally:
+        os.close(dir_fd)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_nlink != 1:
+        os.close(fd)
+        raise SystemExit(
+            f"refusing to open log {path}: not a regular, singly linked file owned by uid {uid}"
+        )
+    os.set_blocking(fd, True)
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        os.fchmod(fd, 0o600)
+    return fd
+
+
+def redirect_stdio_to_log(path: Path) -> None:
+    fd = open_private_log(path)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    os.close(fd)
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
+    if getattr(args, "log_file", None):
+        redirect_stdio_to_log(Path(args.log_file))
     cfg = config_from_args(args)
     app = create_app(cfg)
     print(f"[{SERVICE}] db={cfg.db_path} raw={cfg.raw_dir} curated={cfg.curated_dir}")
@@ -1105,6 +1163,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-auth",
         action="store_true",
         help="Disable the bearer token (tailnet ACLs only)",
+    )
+    serve.add_argument(
+        "--log-file",
+        help="Append stdout and stderr to this file (mode 0600, symlinks refused); "
+        "its directory must be private to you, e.g. ~/Library/Logs",
     )
     serve.set_defaults(func=cmd_serve)
 
