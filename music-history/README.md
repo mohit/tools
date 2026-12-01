@@ -84,6 +84,10 @@ python apple_music_export_helper.py --extract
 python apple_music_export_helper.py --extract --zip-file ~/Downloads/privacy-export.zip
 ```
 
+Without `--zip-file`, `--extract` only picks the newest zip in Downloads named like Apple's
+export (`Apple Media Services information[ Part N of M][ (N)].zip`); other zips are ignored.
+Extraction streams the Play Activity CSV and refuses members that decompress past 1 GiB.
+
 ### Process CSV to curated parquet
 
 ```bash
