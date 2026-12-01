@@ -17,6 +17,7 @@
     $("token").value = s.token;
     for (const k of NUMERIC) $(k).value = s[k];
     $("captureRawHtml").checked = Boolean(s.captureRawHtml);
+    $("extensionOrigin").textContent = location.origin;
   }
 
   function readForm() {

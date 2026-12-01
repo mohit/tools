@@ -132,19 +132,34 @@ def test_requires_token_unless_no_auth(cfg):
 
 
 EXT = "safari-web-extension://3F1C2B7A-1234-4C2E-9F00-ABCDEF012345"
+CHROME_EXT = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 
 
-def test_health_is_public_and_cors_is_extension_only(client):
+def test_health_is_public_and_cors_is_configured_extensions_only(cfg):
+    cfg.allowed_origins = frozenset({EXT, CHROME_EXT})
+    client = srv.create_app(cfg).test_client()
     res = client.get("/v1/health")
     assert res.status_code == 200
     assert res.json["service"] == "amazon-orders-sync"
     assert "Access-Control-Allow-Origin" not in res.headers, "no CORS for non-browser clients"
-    for origin in (EXT, "chrome-extension://abcdefghijklmnopabcdefghijklmnop", "moz-extension://a1b2-c3"):
+    for origin in (EXT, CHROME_EXT):
         pre = client.options("/v1/ingest", headers={"Origin": origin})
         assert pre.status_code in (200, 204)
         assert pre.headers["Access-Control-Allow-Origin"] == origin
         assert "Authorization" in pre.headers["Access-Control-Allow-Headers"]
         assert pre.headers["Access-Control-Allow-Private-Network"] == "true"
+    for origin in (
+        "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba",
+        "safari-web-extension://00000000-0000-0000-0000-000000000000",
+        "moz-extension://a1b2-c3",
+        CHROME_EXT.upper(),
+        CHROME_EXT + "/",
+    ):
+        pre = client.options("/v1/ingest", headers={"Origin": origin})
+        assert pre.status_code == 403
+        assert "Access-Control-Allow-Origin" not in pre.headers
+        assert "Access-Control-Allow-Private-Network" not in pre.headers
+        assert client.get("/v1/stats", headers=auth({"Origin": origin})).status_code == 403
 
 
 @pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://localhost:3000",
@@ -160,10 +175,25 @@ def test_web_pages_cannot_read_or_write(client, origin):
 def test_no_auth_server_still_refuses_web_pages(cfg):
     cfg.token = None
     cfg.allow_no_auth = True
+    cfg.allowed_origins = frozenset({EXT})
     client = srv.create_app(cfg).test_client()
     assert client.get("/v1/orders").status_code == 200
     assert client.get("/v1/orders", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.get("/v1/orders", headers={"Origin": CHROME_EXT}).status_code == 403
     assert client.get("/v1/orders", headers={"Origin": EXT}).status_code == 200
+
+
+def test_serve_cli_has_no_unauthenticated_mode(cfg, monkeypatch):
+    monkeypatch.delenv("AMAZON_SYNC_TOKEN", raising=False)
+    with pytest.raises(SystemExit):
+        srv.build_parser().parse_args(["serve", "--no-auth"])
+    args = srv.build_parser().parse_args(
+        ["serve", "--db", str(cfg.db_path), "--raw-dir", str(cfg.raw_dir),
+         "--curated-dir", str(cfg.curated_dir)]
+    )
+    with pytest.raises(SystemExit, match="AMAZON_SYNC_TOKEN"):
+        srv.cmd_serve(args)
+    assert not cfg.db_path.exists()
 
 
 def test_configured_extra_origin(cfg):
