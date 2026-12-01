@@ -1653,7 +1653,8 @@ class TestHealthAutoExportAPI(unittest.TestCase):
         body = response.get_json()
         self.assertEqual(body["records_ingested"], 1)
         self.assertEqual(body["workouts_ingested"], 0)
-        self.assertTrue(Path(body["raw_path"]).exists())
+        self.assertEqual(set(body), {"records_ingested", "workouts_ingested"})
+        self.assertEqual(len(list((self.root / "raw").rglob("*.json"))), 1)
 
     def test_api_deduplicates_duplicates_within_single_payload(self):
         payload = {
