@@ -34,23 +34,25 @@ function storageSet(data) {
   });
 }
 
-function sendTabMessage(tabId, message) {
-  if (hasBrowserNamespace) {
-    return browserAPI.tabs.sendMessage(tabId, message);
-  }
-  return new Promise((resolve, reject) => {
-    browserAPI.tabs.sendMessage(tabId, message, (response) => {
-      const err = browserAPI.runtime?.lastError;
-      if (err) {
-        reject(new Error(err.message));
-        return;
-      }
-      resolve(response);
-    });
-  });
-}
+// Background script - stores codes from Google Voice and releases them only to extension pages
 
-// Background script - stores codes and coordinates between Google Voice and websites
+const EXTENSION_URL_PREFIXES = ['chrome-extension://', 'moz-extension://', 'safari-web-extension://'];
+const CODE_READ_TYPES = new Set(['REQUEST_CODE', 'GET_ALL_CODES', 'GET_STATUS']);
+
+// Content scripts run inside web pages, so their sender.url is the page URL. Only the
+// extension's own pages (popup) have a URL under the extension's base URL.
+function isExtensionPage(sender) {
+  const url = typeof sender?.url === 'string' ? sender.url : '';
+  if (!url) return false;
+  let base = null;
+  try {
+    base = browserAPI.runtime.getURL ? browserAPI.runtime.getURL('') : null;
+  } catch (e) {
+    base = null;
+  }
+  if (base) return url.startsWith(base);
+  return EXTENSION_URL_PREFIXES.some(prefix => url.startsWith(prefix));
+}
 
 let recentCodes = []; // { code, timestamp, source }
 const MAX_CODES = 10;
@@ -69,10 +71,14 @@ function persistCodes() {
   }
 }
 
-let pendingTabs = new Set();
-
-// Listen for messages from content scripts
+// Listen for messages from content scripts and the popup
 browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message) return false;
+
+  if (CODE_READ_TYPES.has(message.type) && !isExtensionPage(sender)) {
+    sendResponse({ error: 'forbidden' });
+    return false;
+  }
 
   if (message.type === 'NEW_CODE') {
     // Received a new 2FA code from Google Voice
@@ -100,9 +106,6 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Clean up expired codes
     cleanupExpiredCodes();
 
-    // Notify all tabs waiting for a code
-    notifyPendingTabs(code);
-
     // Persist to storage
     storageSet({ recentCodes }).catch(err => {
       console.error('[2FA Autofill] Error persisting codes:', err);
@@ -112,9 +115,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'REQUEST_CODE') {
-    // A website is requesting the latest code
-    const tabId = sender.tab?.id;
-
+    // Popup requesting the latest code
     cleanupExpiredCodes();
 
     if (recentCodes.length > 0) {
@@ -125,16 +126,12 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
         source: latest.source
       });
     } else {
-      // Register this tab as waiting for a code
-      if (tabId) {
-        pendingTabs.add(tabId);
-      }
       sendResponse({ code: null, waiting: true });
     }
   }
 
   if (message.type === 'GET_ALL_CODES') {
-    // Popup or content script requesting all recent codes
+    // Popup requesting all recent codes
     cleanupExpiredCodes();
     sendResponse({ codes: recentCodes });
   }
@@ -153,8 +150,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
       hasCode: recentCodes.length > 0,
       code: latest?.code,
       timestamp: latest?.timestamp,
-      source: latest?.source,
-      pendingTabs: pendingTabs.size
+      source: latest?.source
     });
   }
 
@@ -188,31 +184,6 @@ function cleanupExpiredCodes() {
   const now = Date.now();
   recentCodes = recentCodes.filter(c => (now - c.timestamp) < CODE_EXPIRY);
 }
-
-// Notify all pending tabs that a new code is available
-async function notifyPendingTabs(code) {
-  const latest = recentCodes[0];
-
-  for (const tabId of pendingTabs) {
-    try {
-      await sendTabMessage(tabId, {
-        type: 'CODE_AVAILABLE',
-        code: latest.code,
-        timestamp: latest.timestamp,
-        source: latest.source
-      });
-    } catch (e) {
-      // Tab might be closed, remove from pending
-      pendingTabs.delete(tabId);
-    }
-  }
-  pendingTabs.clear();
-}
-
-// Clean up when tabs are closed
-browserAPI.tabs.onRemoved.addListener((tabId) => {
-  pendingTabs.delete(tabId);
-});
 
 // Load stored codes on startup
 storageGet('recentCodes').then(result => {

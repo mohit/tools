@@ -48,18 +48,20 @@ for (const promiseAPI of [false, true]) {
   test(`${promiseAPI ? 'Promise' : 'callback'} API restores, persists and sends codes`, async () => {
     const app = loadBackground(promiseAPI);
     await new Promise(setImmediate);
+    const popup = { url: 'chrome-extension://extensionidexample/popup.html' };
     let response;
-    app.onMessage({ type: 'GET_ALL_CODES' }, {}, value => { response = value; });
+    app.onMessage({ type: 'GET_ALL_CODES' }, popup, value => { response = value; });
     assert.equal(response.codes[0].code, '111111');
-    // Empty stored state to exercise pending-tab delivery.
+    // Empty stored state: a new code is persisted and readable by the popup only.
     const blank = loadBackground(promiseAPI, true);
     await new Promise(setImmediate);
-    blank.onMessage({ type: 'REQUEST_CODE' }, { tab: { id: 12 } }, () => {});
+    blank.onMessage({ type: 'REQUEST_CODE' }, { tab: { id: 12 }, url: 'https://example.com/' }, () => {});
     blank.onMessage({ type: 'NEW_CODE', code: '222222', timestamp: Date.now() }, {}, () => {});
     await new Promise(setImmediate);
     assert.equal(blank.writes[0].recentCodes[0].code, '222222');
-    assert.equal(blank.sent[0].tab, 12);
-    assert.equal(blank.sent[0].message.code, '222222');
+    assert.equal(blank.sent.length, 0);
+    blank.onMessage({ type: 'REQUEST_CODE' }, popup, value => { response = value; });
+    assert.equal(response.code, '222222');
     assert.equal(blank.errors.length, 1);
   });
 }
