@@ -2,29 +2,14 @@
 const hasBrowserNamespace = typeof browser !== 'undefined';
 const browserAPI = hasBrowserNamespace ? browser : chrome;
 
-function sendRuntimeMessage(message) {
-  if (hasBrowserNamespace) {
-    return browserAPI.runtime.sendMessage(message);
-  }
-  return new Promise((resolve, reject) => {
-    browserAPI.runtime.sendMessage(message, (response) => {
-      const err = browserAPI.runtime?.lastError;
-      if (err) {
-        reject(new Error(err.message));
-        return;
-      }
-      resolve(response);
-    });
-  });
-}
-
-// Content script for detecting 2FA input fields and showing code suggestions
+// Content script for detecting 2FA input fields and filling a code chosen in the popup.
+// Codes never enter this script until the user clicks Fill in the extension popup, and
+// nothing here writes them into the page except the fill itself: the page's DOM is shared
+// with page scripts, so anything rendered there is readable by the site.
 
 console.log('[2FA Autofill] 2FA detector loaded on:', window.location.hostname);
 
-let suggestionBox = null;
-let currentField = null;
-let availableCodes = []; // { code, timestamp, isNew }
+let lastFocusedField = null;
 
 // Attributes/patterns that indicate a 2FA/OTP input field
 const OTP_INDICATORS = {
@@ -106,239 +91,16 @@ function find2FAFields() {
   return otpFields;
 }
 
-// Create the suggestion popup UI
-function createSuggestionBox() {
-  if (suggestionBox) return suggestionBox;
-
-  suggestionBox = document.createElement('div');
-  suggestionBox.id = 'gv-2fa-suggestions';
-  suggestionBox.innerHTML = `
-    <style>
-      #gv-2fa-suggestions {
-        position: absolute;
-        z-index: 999999;
-        background: white;
-        border: 1px solid #ddd;
-        border-radius: 8px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-        padding: 8px;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 13px;
-        min-width: 200px;
-        display: none;
-      }
-      #gv-2fa-suggestions .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 6px;
-        padding-bottom: 6px;
-        border-bottom: 1px solid #eee;
-      }
-      #gv-2fa-suggestions .title {
-        font-weight: 600;
-        color: #333;
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-      }
-      #gv-2fa-suggestions .close-btn {
-        background: none;
-        border: none;
-        cursor: pointer;
-        color: #999;
-        font-size: 16px;
-        padding: 0 4px;
-      }
-      #gv-2fa-suggestions .close-btn:hover {
-        color: #333;
-      }
-      #gv-2fa-suggestions .code-item {
-        display: flex;
-        align-items: center;
-        padding: 8px 10px;
-        margin: 4px 0;
-        background: #f8f9fa;
-        border-radius: 6px;
-        cursor: pointer;
-        transition: background 0.15s;
-      }
-      #gv-2fa-suggestions .code-item:hover {
-        background: #e8f0fe;
-      }
-      #gv-2fa-suggestions .code-item.new-code {
-        background: #e8f5e9;
-        border: 1px solid #4caf50;
-      }
-      #gv-2fa-suggestions .code-item.new-code:hover {
-        background: #c8e6c9;
-      }
-      #gv-2fa-suggestions .code-value {
-        font-family: 'SF Mono', Monaco, monospace;
-        font-size: 18px;
-        font-weight: bold;
-        color: #1a73e8;
-        letter-spacing: 2px;
-        flex-grow: 1;
-      }
-      #gv-2fa-suggestions .code-item.new-code .code-value {
-        color: #2e7d32;
-      }
-      #gv-2fa-suggestions .code-meta {
-        margin-left: auto;
-        text-align: right;
-      }
-      #gv-2fa-suggestions .code-source {
-        font-size: 10px;
-        color: #666;
-        max-width: 80px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      #gv-2fa-suggestions .code-badge {
-        font-size: 10px;
-        padding: 2px 6px;
-        border-radius: 10px;
-        background: #1a73e8;
-        color: white;
-      }
-      #gv-2fa-suggestions .code-item.new-code .code-badge {
-        background: #4caf50;
-      }
-      #gv-2fa-suggestions .waiting {
-        color: #666;
-        font-size: 12px;
-        padding: 8px;
-        text-align: center;
-      }
-      #gv-2fa-suggestions .waiting .spinner {
-        display: inline-block;
-        width: 12px;
-        height: 12px;
-        border: 2px solid #ddd;
-        border-top-color: #1a73e8;
-        border-radius: 50%;
-        animation: gv-spin 1s linear infinite;
-        margin-right: 6px;
-        vertical-align: middle;
-      }
-      @keyframes gv-spin {
-        to { transform: rotate(360deg); }
-      }
-    </style>
-    <div class="header">
-      <span class="title">Google Voice Codes</span>
-      <button class="close-btn" title="Close">&times;</button>
-    </div>
-    <div class="codes-list"></div>
-  `;
-
-  document.body.appendChild(suggestionBox);
-
-  // Close button handler
-  suggestionBox.querySelector('.close-btn').addEventListener('click', () => {
-    hideSuggestionBox();
-  });
-
-  return suggestionBox;
-}
-
-// Position the suggestion box near a field
-function positionSuggestionBox(field) {
-  if (!suggestionBox || !field) return;
-
-  const rect = field.getBoundingClientRect();
-  const scrollTop = window.scrollY || document.documentElement.scrollTop;
-  const scrollLeft = window.scrollX || document.documentElement.scrollLeft;
-
-  suggestionBox.style.top = (rect.bottom + scrollTop + 4) + 'px';
-  suggestionBox.style.left = (rect.left + scrollLeft) + 'px';
-}
-
-// Show the suggestion box
-function showSuggestionBox(field) {
-  createSuggestionBox();
-  currentField = field;
-  positionSuggestionBox(field);
-  updateSuggestionBoxContent();
-  suggestionBox.style.display = 'block';
-}
-
-// Hide the suggestion box
-function hideSuggestionBox() {
-  if (suggestionBox) {
-    suggestionBox.style.display = 'none';
-  }
-  currentField = null;
-}
-
-// Update the content of the suggestion box
-function updateSuggestionBoxContent() {
-  if (!suggestionBox) return;
-
-  const codesList = suggestionBox.querySelector('.codes-list');
-
-  if (availableCodes.length === 0) {
-    codesList.innerHTML = `
-      <div class="waiting">
-        <span class="spinner"></span>
-        Waiting for code from Google Voice...
-      </div>
-    `;
-    return;
-  }
-
-  codesList.innerHTML = availableCodes.map((item, index) => `
-    <div class="code-item ${item.isNew ? 'new-code' : ''}" data-code="${item.code}" data-index="${index}">
-      <span class="code-value">${item.code}</span>
-      <div class="code-meta">
-        ${item.source ? `<div class="code-source">${escapeHtml(item.source)}</div>` : ''}
-        <span class="code-badge">${item.isNew ? 'NEW' : getTimeAgo(item.timestamp)}</span>
-      </div>
-    </div>
-  `).join('');
-
-  // Add click handlers
-  codesList.querySelectorAll('.code-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const code = el.dataset.code;
-      if (currentField) {
-        fillCode(currentField, code);
-        hideSuggestionBox();
-        notifyCodeFilled(code);
-      }
-    });
-  });
-}
-
-// Get human-readable time ago
-function getTimeAgo(timestamp) {
-  if (!timestamp) return '';
-  const seconds = Math.floor((Date.now() - timestamp) / 1000);
-  if (seconds < 10) return 'now';
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  return `${Math.floor(seconds / 3600)}h`;
-}
-
-// Escape HTML to prevent XSS
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
-
 // Fill a code into a field
 function fillCode(field, code) {
   if (!field || !code) return false;
 
   field.focus();
 
-  const maxLength = parseInt(field.maxLength, 10) || 10;
+  const maxLength = parseInt(field.maxLength, 10);
 
-  // Single field for full code
-  if (maxLength >= code.length || isNaN(maxLength)) {
+  // Single field for full code (maxLength is -1 when the attribute is absent)
+  if (isNaN(maxLength) || maxLength <= 0 || maxLength >= code.length) {
     field.value = code;
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.dispatchEvent(new Event('change', { bubbles: true }));
@@ -377,155 +139,33 @@ function fillSplitCode(firstField, code) {
   return filled > 0;
 }
 
-// Request current code from background
-async function requestCode() {
-  try {
-    const response = await sendRuntimeMessage({ type: 'GET_ALL_CODES' });
-    if (response?.codes) {
-      // Add all codes (they'll be deduplicated by addCode)
-      for (const codeData of response.codes) {
-        addCode(codeData.code, codeData.timestamp, false, codeData.source);
-      }
-    }
-  } catch (err) {
-    console.error('[2FA Autofill] Error requesting code:', err);
+// Pick the field to fill: the 2FA field the user last focused, else the first one found
+function fillTarget() {
+  if (lastFocusedField && lastFocusedField.isConnected && is2FAField(lastFocusedField)) {
+    return lastFocusedField;
   }
+  if (is2FAField(document.activeElement)) return document.activeElement;
+  return find2FAFields()[0] || null;
 }
 
-// Add a code to the available codes list
-function addCode(code, timestamp, isNew, source = null) {
-  // Check if code already exists
-  const existingIndex = availableCodes.findIndex(c => c.code === code);
-  if (existingIndex >= 0) {
-    // Update existing code's isNew status if it's newer
-    if (isNew) {
-      availableCodes[existingIndex].isNew = true;
-      availableCodes[existingIndex].timestamp = timestamp;
-      if (source) availableCodes[existingIndex].source = source;
-      // Move to top
-      const item = availableCodes.splice(existingIndex, 1)[0];
-      availableCodes.unshift(item);
-    }
-  } else {
-    // Add new code at the top
-    availableCodes.unshift({ code, timestamp, isNew, source });
-    // Keep only last 5 codes
-    if (availableCodes.length > 5) {
-      availableCodes.pop();
-    }
-  }
-
-  updateSuggestionBoxContent();
-}
-
-// Notify background that code was filled
-async function notifyCodeFilled(code) {
-  try {
-    await sendRuntimeMessage({ type: 'CODE_FILLED', code });
-    // Mark the code as not new anymore
-    const item = availableCodes.find(c => c.code === code);
-    if (item) item.isNew = false;
-  } catch (err) {
-    console.error('[2FA Autofill] Error notifying code filled:', err);
-  }
-}
-
-// Listen for new codes from background
-browserAPI.runtime.onMessage.addListener((message) => {
-  if (message.type === 'CODE_AVAILABLE' && message.code) {
-    console.log('[2FA Autofill] New code received:', message.code, 'from:', message.source);
-    addCode(message.code, message.timestamp || Date.now(), true, message.source);
-  }
+document.addEventListener('focusin', (e) => {
+  if (is2FAField(e.target)) lastFocusedField = e.target;
 });
 
-// Main scan function
-async function scanForFields() {
-  const fields = find2FAFields();
+// The popup sends FILL_CODE after the user clicks Fill. It names the origin it showed the
+// user; a tab that has since navigated elsewhere must not receive the code.
+browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'FILL_CODE') return false;
 
-  if (fields.length === 0) {
-    hideSuggestionBox();
-    return;
+  const fromExtension = sender?.id === browserAPI.runtime.id;
+  const sameOrigin = message.origin === window.location.origin;
+  const validCode = typeof message.code === 'string' && /^\d{4,8}$/.test(message.code);
+  if (!fromExtension || !sameOrigin || !validCode) {
+    sendResponse({ filled: false, error: 'refused' });
+    return false;
   }
 
-  console.log('[2FA Autofill] Found', fields.length, '2FA field(s)');
-
-  const field = fields[0];
-
-  // Show suggestion box if not already showing for this field
-  if (currentField !== field) {
-    // Request any existing code first
-    await requestCode();
-    showSuggestionBox(field);
-  }
-}
-
-// Watch for field focus to show suggestions
-function setupFocusListeners() {
-  document.addEventListener('focusin', (e) => {
-    if (is2FAField(e.target)) {
-      requestCode();
-      showSuggestionBox(e.target);
-    }
-  });
-
-  document.addEventListener('focusout', (e) => {
-    // Delay hiding to allow clicking on suggestion
-    setTimeout(() => {
-      if (!suggestionBox?.contains(document.activeElement) &&
-          !is2FAField(document.activeElement)) {
-        // Don't hide if we have codes - keep it visible
-        // hideSuggestionBox();
-      }
-    }, 200);
-  });
-}
-
-// Watch for dynamically added fields
-function setupObserver() {
-  const observer = new MutationObserver(() => {
-    clearTimeout(window._2faScanTimeout);
-    window._2faScanTimeout = setTimeout(scanForFields, 500);
-  });
-
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true
-  });
-}
-
-// Reposition on scroll/resize
-function setupRepositioning() {
-  const reposition = () => {
-    if (currentField && suggestionBox?.style.display !== 'none') {
-      positionSuggestionBox(currentField);
-    }
-  };
-
-  window.addEventListener('scroll', reposition, { passive: true });
-  window.addEventListener('resize', reposition, { passive: true });
-}
-
-// Initialize
-function init() {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-    return;
-  }
-
-  // Initial scan
-  setTimeout(scanForFields, 1000);
-
-  // Set up listeners
-  setupFocusListeners();
-  setupObserver();
-  setupRepositioning();
-
-  // Periodic check for new codes (poll background)
-  setInterval(async () => {
-    if (currentField) {
-      await requestCode();
-    }
-  }, 2000);
-}
-
-init();
+  const field = fillTarget();
+  sendResponse({ filled: field ? fillCode(field, message.code) : false });
+  return false;
+});

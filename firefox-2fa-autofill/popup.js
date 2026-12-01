@@ -18,14 +18,75 @@ function sendRuntimeMessage(message) {
   });
 }
 
+function queryActiveTab() {
+  const query = { active: true, currentWindow: true };
+  if (hasBrowserNamespace) {
+    return browserAPI.tabs.query(query).then(tabs => tabs?.[0]);
+  }
+  return new Promise((resolve, reject) => {
+    browserAPI.tabs.query(query, (tabs) => {
+      const err = browserAPI.runtime?.lastError;
+      if (err) {
+        reject(new Error(err.message));
+        return;
+      }
+      resolve(tabs?.[0]);
+    });
+  });
+}
+
+function sendTabMessage(tabId, message) {
+  if (hasBrowserNamespace) {
+    return browserAPI.tabs.sendMessage(tabId, message);
+  }
+  return new Promise((resolve, reject) => {
+    browserAPI.tabs.sendMessage(tabId, message, (response) => {
+      const err = browserAPI.runtime?.lastError;
+      if (err) {
+        reject(new Error(err.message));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
 // Popup script - shows recent codes with sender info
 
 const FIFTEEN_MINUTES = 15 * 60 * 1000;
+
+// The web tab a code would be filled into, captured when the popup renders so the
+// button label and the fill target are the same tab and origin.
+async function activeFillTarget() {
+  try {
+    const tab = await queryActiveTab();
+    if (!tab?.id || !tab.url) return null;
+    const url = new URL(tab.url);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return { tabId: tab.id, origin: url.origin, host: url.host };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fillInPage(target, code) {
+  try {
+    const response = await sendTabMessage(target.tabId, {
+      type: 'FILL_CODE',
+      code,
+      origin: target.origin
+    });
+    return response?.filled === true;
+  } catch (e) {
+    return false;
+  }
+}
 
 async function updateStatus() {
   const contentEl = document.getElementById('content');
 
   try {
+    const fillTarget = await activeFillTarget();
     const response = await sendRuntimeMessage({ type: 'GET_ALL_CODES' });
     const codes = response?.codes || [];
 
@@ -52,6 +113,7 @@ async function updateStatus() {
         <div class="code-meta">
           ${primary.source ? `From: ${escapeHtml(primary.source)} · ` : ''}${getTimeAgo(primary.timestamp)}
         </div>
+        ${fillTarget ? `<button class="fill-btn">Fill on ${escapeHtml(fillTarget.host)}</button>` : ''}
         <button class="copy-btn" data-code="${primary.code}">Copy Code</button>
       </div>
     `;
@@ -76,6 +138,18 @@ async function updateStatus() {
     }
 
     contentEl.innerHTML = html;
+
+    const fillBtn = contentEl.querySelector('.fill-btn');
+    if (fillBtn && fillTarget) {
+      fillBtn.addEventListener('click', async () => {
+        const filled = await fillInPage(fillTarget, primary.code);
+        if (filled) {
+          window.close();
+          return;
+        }
+        fillBtn.textContent = 'No code field found';
+      });
+    }
 
     // Add click handlers
     contentEl.querySelectorAll('[data-code]').forEach(el => {
