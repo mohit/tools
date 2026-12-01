@@ -12,6 +12,11 @@
   Run this only on moer-mini (the sole production datalake writer). Storage is resolved
   through datalake-paths under DATALAKE_ROOT (default /Volumes/MoErMedia/datalake.me); if
   the disk is not mounted the server exits before writing and launchd retries.
+
+  Logs: ~/Library/Logs/amazon-orders-server.log, opened by the server itself (mode 0600,
+  never through a symlink). launchd follows symlinks when it opens StandardOutPath and
+  StandardErrorPath, so keep those on /dev/null rather than a file in a shared directory
+  such as /tmp. If uv fails before the server starts, run the command above by hand.
 -->
 <plist version="1.0">
 <dict>
@@ -21,7 +26,7 @@
   <array>
     <string>/bin/zsh</string>
     <string>-lc</string>
-    <string>cd "$HOME/code/tools/amazon-orders-sync/server" &amp;&amp; AMAZON_SYNC_TOKEN="$(security find-generic-password -s com.mohit.tools.amazon-orders-sync -w)" exec uv run python amazon_orders_server.py serve</string>
+    <string>cd "$HOME/code/tools/amazon-orders-sync/server" &amp;&amp; AMAZON_SYNC_TOKEN="$(security find-generic-password -s com.mohit.tools.amazon-orders-sync -w)" exec uv run python amazon_orders_server.py serve --log-file "$HOME/Library/Logs/amazon-orders-server.log"</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -35,8 +40,8 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/amazon-orders-server.log</string>
+  <string>/dev/null</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/amazon-orders-server.log</string>
+  <string>/dev/null</string>
 </dict>
 </plist>
