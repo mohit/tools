@@ -155,13 +155,14 @@ python3 health_auto_export.py serve \
   --curated-dir $DATALAKE_ROOT/curated/apple-health
 ```
 
-> **Note:** `serve` uses Flask's built-in development server, which is suitable for personal/local use. If you need to expose this endpoint on a network, consider fronting with a production WSGI server such as gunicorn. The bearer token is the only auth layer.
+> **Note:** `serve` refuses to start unless `HEALTH_AUTO_EXPORT_TOKEN` (or `--token`) is set to a non-empty value, and the endpoint rejects every request whose `Authorization` header does not match it. `serve` uses Flask's built-in development server, which is suitable for personal/local use. If you need to expose this endpoint on a network, consider fronting with a production WSGI server such as gunicorn. The bearer token is the only auth layer.
 
 Endpoint: `POST /v1/health/auto-export`
 
 - Auth header: `Authorization: Bearer <token>`
 - Content-Type: `application/json`
 - Payload supports `records` and `workouts` arrays
+- Success response (`201`): `{"records_ingested": N, "workouts_ingested": N}`
 
 Curated outputs are updated on each successful request:
 

@@ -666,10 +666,22 @@ class HealthAutoExportIngestor:
         return workouts_tmp_path
 
 
+def _usable_token(token: str | None) -> str | None:
+    if token is None or not token.strip():
+        return None
+    return token
+
+
 def create_app(ingestor: HealthAutoExportIngestor, token: str | None = None) -> Flask:
-    """Create Flask app for receiving Health Auto Export POST payloads."""
+    """Create Flask app for receiving Health Auto Export POST payloads.
+
+    Without a usable token the ingest endpoint rejects every request.
+    """
     if not HAS_FLASK:
         raise RuntimeError("flask is required to run the API server")
+
+    configured_token = _usable_token(token)
+    expected_header = f"Bearer {configured_token}".encode() if configured_token else None
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
@@ -680,11 +692,9 @@ def create_app(ingestor: HealthAutoExportIngestor, token: str | None = None) -> 
 
     @app.post("/v1/health/auto-export")
     def ingest_auto_export():
-        if token:
-            auth_header = request.headers.get("Authorization", "")
-            expected = f"Bearer {token}"
-            if not secrets.compare_digest(auth_header, expected):
-                return jsonify({"error": "unauthorized"}), 401
+        auth_header = request.headers.get("Authorization", "").encode()
+        if expected_header is None or not secrets.compare_digest(auth_header, expected_header):
+            return jsonify({"error": "unauthorized"}), 401
 
         payload = request.get_json(silent=True)
         if payload is None:
@@ -700,7 +710,12 @@ def create_app(ingestor: HealthAutoExportIngestor, token: str | None = None) -> 
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
-        return jsonify(result), 201
+        return jsonify(
+            {
+                "records_ingested": result["records_ingested"],
+                "workouts_ingested": result["workouts_ingested"],
+            }
+        ), 201
 
     return app
 
@@ -730,6 +745,11 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    if args.command == "serve" and _usable_token(args.token) is None:
+        raise SystemExit(
+            "serve requires a bearer token: set HEALTH_AUTO_EXPORT_TOKEN or pass a non-empty --token."
+        )
+
     try:
         raw_dir = dp.within_root(args.raw_dir or DEFAULT_RAW_DIR)
         curated_dir = dp.within_root(args.curated_dir or DEFAULT_CURATED_DIR)
@@ -746,7 +766,7 @@ def main() -> None:
         print(json.dumps(result, indent=2))
         return
 
-    app = create_app(ingestor, token=args.token)
+    app = create_app(ingestor, token=_usable_token(args.token))
     app.run(host=args.host, port=args.port)
 
 
