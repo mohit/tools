@@ -93,9 +93,8 @@ A comprehensive personal assistant iOS app that integrates Apple Health, CloudKi
 5. Update Google Client ID in code:
    - Open `Services/GoogleAuthService.swift`
    - Replace `YOUR-GOOGLE-CLIENT-ID` with your actual Client ID
-   - Replace `YOUR-CLIENT-SECRET` with your actual Client Secret
 
-   **Important**: In production, you should use a backend server to handle OAuth token exchange to keep your client secret secure.
+   **Important**: The app uses PKCE and needs no client secret. Never add one to the app; anything compiled into the binary can be extracted.
 
 ### 5. Build and Run
 
@@ -150,9 +149,8 @@ All sensitive data (health data and messages) is encrypted before being uploaded
 
 ### OAuth Security
 
-- Google authentication uses OAuth 2.0 with PKCE
-- Access tokens are stored securely in UserDefaults (for development)
-- **Production Recommendation**: Use Keychain for token storage
+- Google authentication uses OAuth 2.0 with PKCE (S256) and no client secret
+- Access and refresh tokens are stored in the Keychain with this-device-only accessibility, so they are not included in backups; tokens left in UserDefaults by earlier builds are deleted at launch
 
 ## Usage
 
