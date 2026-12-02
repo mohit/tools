@@ -84,6 +84,10 @@ python apple_music_export_helper.py --extract
 python apple_music_export_helper.py --extract --zip-file ~/Downloads/privacy-export.zip
 ```
 
+Without `--zip-file`, the newest `*.zip` in Downloads is used only after you confirm it at an
+interactive prompt; non-interactive runs must pass `--zip-file`. The CSV member is refused if it
+declares more than 4 GiB uncompressed or would leave less than 1 GiB free on the target disk.
+
 ### Process CSV to curated parquet
 
 ```bash

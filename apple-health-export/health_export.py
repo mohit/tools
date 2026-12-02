@@ -6,12 +6,48 @@ This script helps export health data from Apple Health on macOS.
 It can trigger exports via AppleScript and parse the resulting XML data.
 """
 
+import contextlib
+import os
+import shutil
+import stat
 import subprocess
 import sys
+import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 
 import datalake_paths as dp
+
+# A multi-year Health export (XML plus workout routes) fits well under these;
+# anything larger is refused before a single byte is written.
+MAX_UNCOMPRESSED_BYTES = 8 * 1024**3
+MAX_MEMBER_COUNT = 100_000
+# Free space that must remain after extraction so later writes still succeed.
+FREE_SPACE_RESERVE_BYTES = 1024**3
+_COPY_CHUNK = 1024 * 1024
+
+_EXPECTED_DIRS = frozenset({
+    "apple_health_export/",
+    "apple_health_export/workout-routes/",
+    "apple_health_export/electrocardiograms/",
+    "apple_health_export/clinical-records/",
+})
+_EXPECTED_FILES = frozenset({
+    "export.xml",
+    "apple_health_export/export.xml",
+    "apple_health_export/export_cda.xml",
+})
+# Directory -> file suffix allowed for its direct (non-nested) children.
+_EXPECTED_CHILDREN = {
+    "apple_health_export/workout-routes/": ".gpx",
+    "apple_health_export/electrocardiograms/": ".csv",
+    "apple_health_export/clinical-records/": ".json",
+}
+
+
+class UnsafeArchive(ValueError):
+    """The archive is refused before anything is extracted."""
 
 
 def trigger_health_export(output_dir=None):
@@ -69,33 +105,210 @@ def find_health_export(search_dir=None):
     return most_recent
 
 
-def extract_export(zip_path, output_dir=None):
+def file_identity(st):
+    """Fields that change if the file at a path is replaced or rewritten."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _open_archive(zip_path, expected_identity=None):
+    """Open *zip_path* once, as a regular file, and return the binary handle.
+
+    O_NONBLOCK keeps a FIFO planted under the export name from blocking the
+    open; it has no effect on the regular file that is accepted.
+    """
+    fd = os.open(zip_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeArchive(f"{zip_path} is not a regular file")
+        if expected_identity is not None and file_identity(st) != expected_identity:
+            raise UnsafeArchive(f"{zip_path} changed after it was confirmed")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _is_expected_member(name):
+    if name in _EXPECTED_DIRS or name in _EXPECTED_FILES:
+        return True
+    for prefix, suffix in _EXPECTED_CHILDREN.items():
+        if not name.startswith(prefix):
+            continue
+        rest = name[len(prefix):]
+        return (
+            rest.endswith(suffix)
+            and len(rest) > len(suffix)
+            and "/" not in rest
+            and "\\" not in rest
+            and "\x00" not in rest
+        )
+    return False
+
+
+def _existing_ancestor(path):
+    path = Path(path).absolute()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def _validate_members(zip_ref, output_dir):
+    """Return the members to extract, or raise UnsafeArchive."""
+    members = zip_ref.infolist()
+    if len(members) > MAX_MEMBER_COUNT:
+        raise UnsafeArchive(
+            f"archive has {len(members)} members; the limit is {MAX_MEMBER_COUNT}"
+        )
+    total = 0
+    for info in members:
+        if not _is_expected_member(info.filename):
+            raise UnsafeArchive(
+                f"unexpected member {info.filename!r}; not an Apple Health export"
+            )
+        if info.flag_bits & 0x1:
+            raise UnsafeArchive(f"member {info.filename!r} is encrypted")
+        total += info.file_size
+    if total > MAX_UNCOMPRESSED_BYTES:
+        raise UnsafeArchive(
+            f"archive expands to {total} bytes; the limit is {MAX_UNCOMPRESSED_BYTES}"
+        )
+    free = shutil.disk_usage(_existing_ancestor(output_dir)).free
+    if total + FREE_SPACE_RESERVE_BYTES > free:
+        raise UnsafeArchive(
+            f"archive expands to {total} bytes, which would leave less than "
+            f"{FREE_SPACE_RESERVE_BYTES} of the {free} free bytes"
+        )
+    return members
+
+
+def _copy_member(zip_ref, info, target):
+    """Write one member, never more than its declared size."""
+    written = 0
+    with zip_ref.open(info) as src, open(target, "wb") as dst:
+        while True:
+            chunk = src.read(_COPY_CHUNK)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > info.file_size:
+                raise UnsafeArchive(
+                    f"member {info.filename!r} expands past its declared size"
+                )
+            dst.write(chunk)
+    if written != info.file_size:
+        raise zipfile.BadZipFile(f"member {info.filename!r} is truncated")
+
+
+def _remove_partial(output_dir, created_output_dir, written):
+    if created_output_dir:
+        shutil.rmtree(output_dir, ignore_errors=True)
+        return
+    for path in reversed(written):
+        with contextlib.suppress(OSError):
+            if path.is_dir():
+                path.rmdir()
+            else:
+                path.unlink()
+
+
+def extract_export(zip_path, output_dir=None, expected_identity=None):
     """
     Extract the Apple Health export.zip file.
+
+    The archive is opened once. Its member names, member count, total
+    uncompressed size and the free disk space are checked on that open handle
+    before any directory or file is created, and extraction reads the same
+    handle. When *expected_identity* is given (see ``file_identity``), the
+    opened file must still be the one the user confirmed.
     """
     zip_path = Path(zip_path)
 
-    if not zip_path.exists():
-        print(f"Error: Export file not found: {zip_path}", file=sys.stderr)
-        return None
-
     if output_dir is None:
         output_dir = zip_path.parent / f"apple_health_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-
     output_dir = Path(output_dir)
-    output_dir.mkdir(exist_ok=True)
-
-    print(f"Extracting {zip_path} to {output_dir}...")
 
     try:
-        import zipfile
-        with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-            zip_ref.extractall(output_dir)
-        print(f"Extraction complete: {output_dir}")
-        return output_dir
-    except (OSError, zipfile.BadZipFile) as e:
-        print(f"Error extracting file: {e}", file=sys.stderr)
+        handle = _open_archive(zip_path, expected_identity)
+    except FileNotFoundError:
+        print(f"Error: Export file not found: {zip_path}", file=sys.stderr)
         return None
+    except (OSError, UnsafeArchive) as e:
+        print(f"Error: refusing to extract {zip_path}: {e}", file=sys.stderr)
+        return None
+
+    created_output_dir = False
+    written = []
+    with handle:
+        try:
+            with zipfile.ZipFile(handle, 'r') as zip_ref:
+                members = _validate_members(zip_ref, output_dir)
+
+                print(f"Extracting {zip_path} to {output_dir}...")
+                created_output_dir = not output_dir.exists()
+                output_dir.mkdir(exist_ok=True)
+
+                for info in members:
+                    target = output_dir.joinpath(*info.filename.rstrip("/").split("/"))
+                    for parent in reversed(target.parents):
+                        if parent != output_dir and output_dir in parent.parents and not parent.exists():
+                            parent.mkdir()
+                            written.append(parent)
+                    if info.is_dir():
+                        if not target.exists():
+                            target.mkdir()
+                            written.append(target)
+                        continue
+                    written.append(target)
+                    _copy_member(zip_ref, info, target)
+        except UnsafeArchive as e:
+            print(f"Error: refusing to extract {zip_path}: {e}", file=sys.stderr)
+            _remove_partial(output_dir, created_output_dir, written)
+            return None
+        except (OSError, EOFError, RuntimeError, NotImplementedError,
+                zipfile.BadZipFile, zlib.error) as e:
+            print(f"Error extracting file: {e}", file=sys.stderr)
+            _remove_partial(output_dir, created_output_dir, written)
+            return None
+
+    print(f"Extraction complete: {output_dir}")
+    return output_dir
+
+
+def confirm_export(zip_path):
+    """Ask the user to confirm an auto-selected export.
+
+    Returns the confirmed file's identity, or None when the run is not
+    interactive or the user declines. An auto-selected Downloads file can be
+    any download that matches ``export*.zip``, so it is never unpacked without
+    a person naming or confirming it.
+    """
+    if not sys.stdin or not sys.stdin.isatty():
+        print(
+            f"Found {zip_path}, but extract without --file needs an interactive "
+            f"confirmation.\nRe-run with: --file {zip_path}",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        st = os.stat(zip_path, follow_symlinks=False)
+    except OSError as e:
+        print(f"Error: cannot read {zip_path}: {e}", file=sys.stderr)
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        print(f"Error: {zip_path} is not a regular file", file=sys.stderr)
+        return None
+    modified = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        answer = input(
+            f"Extract {zip_path} ({st.st_size} bytes, modified {modified})? [y/N] "
+        )
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Not extracting.", file=sys.stderr)
+        return None
+    return file_identity(st)
 
 
 def get_export_info(export_dir):
@@ -298,6 +511,7 @@ def main():
             sys.exit(1)
 
     elif args.command == 'extract':
+        expected_identity = None
         if not args.file:
             # Try to find it automatically
             args.file = find_health_export(args.dir)
@@ -305,10 +519,14 @@ def main():
                 print("Error: No export file specified and none found automatically")
                 print("Use --file to specify the export.zip location")
                 sys.exit(1)
+            expected_identity = confirm_export(args.file)
+            if expected_identity is None:
+                sys.exit(1)
 
-        extract_dir = extract_export(args.file, args.dir)
-        if extract_dir:
-            get_export_info(extract_dir)
+        extract_dir = extract_export(args.file, args.dir, expected_identity)
+        if not extract_dir:
+            sys.exit(1)
+        get_export_info(extract_dir)
 
     elif args.command == 'info':
         if not args.dir:
