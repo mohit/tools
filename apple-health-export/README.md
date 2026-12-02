@@ -97,12 +97,19 @@ Then manually in Health.app:
 ### 2. Extract the Export
 
 ```bash
-# Auto-find and extract the most recent export
+# Auto-find the most recent export and confirm it at the prompt
 python3 health_export.py extract
 
-# Or specify the file explicitly
+# Or specify the file explicitly (required for non-interactive runs)
 python3 health_export.py extract --file ~/Downloads/export.zip
 ```
+
+Any download named `export*.zip` matches the auto-find, so it is only unpacked after you confirm
+the file name it shows. Extraction refuses the whole archive, before writing anything, if it
+contains names other than the Apple Health export layout (`export.xml`, `export_cda.xml`,
+`workout-routes/*.gpx`, `electrocardiograms/*.csv`, `clinical-records/*.json` under
+`apple_health_export/`), more than 100,000 members, more than 8 GiB uncompressed, or more than
+the free space on the target disk minus 1 GiB.
 
 ### 3. Parse and Analyze
 
