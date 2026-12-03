@@ -348,4 +348,6 @@ def run_server(
 ):
     """Run the Flask development server."""
     app = create_app(db_path)
-    app.run(host=host, port=port, debug=debug)
+    # Any local account can reach loopback, so never mount the Werkzeug
+    # eval console, even in debug mode.
+    app.run(host=host, port=port, debug=debug, use_evalex=False)

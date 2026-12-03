@@ -134,7 +134,7 @@ def main():
 
         print("\nStarting Dashboard with Sample Data...")
         try:
-            run_cmd(["python3", "reflect.py", "--database", str(demo_db), "serve", "--port", "5001", "--debug"],
+            run_cmd(["python3", "reflect.py", "--database", str(demo_db), "serve", "--port", "5001"],
                     cwd=reflection_dir)
         except KeyboardInterrupt:
             print("\nShutting down.")
@@ -145,7 +145,7 @@ def main():
         db_path = Path(db_path_val).absolute()
         print(f"Launching dashboard with database: {db_path}")
         try:
-            run_cmd(["python3", "reflect.py", "--database", str(db_path), "serve", "--port", "5001", "--debug"],
+            run_cmd(["python3", "reflect.py", "--database", str(db_path), "serve", "--port", "5001"],
                     cwd=reflection_dir)
         except KeyboardInterrupt:
             print("\nShutting down.")
@@ -316,7 +316,7 @@ def main():
 
     print("\nStarting the Reflection UI now on port 5001...")
     try:
-        run_cmd(["python3", "reflect.py", "--database", str(db_path), "serve", "--port", "5001", "--debug"],
+        run_cmd(["python3", "reflect.py", "--database", str(db_path), "serve", "--port", "5001"],
                 cwd=reflection_dir)
     except KeyboardInterrupt:
         print("\nShutting down. Your data is saved in DuckDB.")
