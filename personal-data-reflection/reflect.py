@@ -220,7 +220,9 @@ def serve_dashboard(args):
 
     try:
         app = create_app(args.database)
-        app.run(host=args.host, port=args.port, debug=args.debug)
+        # Any local account can reach loopback, so never mount the Werkzeug
+        # eval console, even with --debug.
+        app.run(host=args.host, port=args.port, debug=args.debug, use_evalex=False)
     except KeyboardInterrupt:
         print("\nShutting down...")
     except Exception as e:
@@ -320,7 +322,7 @@ Examples:
     serve_parser.add_argument(
         '--debug',
         action='store_true',
-        help='Run in debug mode'
+        help='Run in debug mode (reloader and tracebacks; no interactive console)'
     )
     serve_parser.add_argument(
         '--host',
