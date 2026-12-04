@@ -26,18 +26,19 @@ pip install -r requirements.txt
 Recommended: copy the template and edit it (auto-discovered by `strava_pull.py`):
 
 ```bash
-cp .env.example .env
+(umask 077 && cp .env.example .env)  # owner-only (600): it will hold secrets
 # edit .env with real values
 ```
 
 Equivalent direct write:
 
 ```bash
-cat > .env <<'EOF'
+(umask 077 && cat > .env <<'EOF'
 STRAVA_CLIENT_ID="YOUR_CLIENT_ID"
 STRAVA_CLIENT_SECRET="YOUR_CLIENT_SECRET"
 STRAVA_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
 EOF
+)
 ```
 
 Or, if credentials are already in your current shell, install them into the default automation path:
