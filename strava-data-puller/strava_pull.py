@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -109,8 +111,23 @@ def write_credentials_env_file(path: Path, credentials: dict[str, str]) -> None:
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [f'{key}="{credentials[key]}"' for key in REQUIRED_STRAVA_VARS]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    path.chmod(0o600)
+    # Private before the first byte and renamed into place: an existing file's
+    # mode, or a descriptor already open on it, never sees the new secrets.
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_name)
+        raise
 
 
 def keychain_account_lookup_candidates(var_name: str) -> list[tuple[str, str | None]]:

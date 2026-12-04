@@ -7,12 +7,39 @@
 # ]
 # ///
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+
+def write_private_file(path, text):
+    """Replace *path* with a new owner-only (0o600) file holding *text*.
+
+    The content goes into a fresh inode that is private before any byte is
+    written and is then renamed over *path*, so neither the umask, the mode of
+    an existing file, nor a descriptor already open on it can expose *text*.
+    """
+    path = Path(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_name)
+        raise
 
 
 def load_module_from_path(name, path):
@@ -222,10 +249,12 @@ def main():
         st_env["STRAVA_REFRESH_TOKEN"] = st_refresh_token
 
         # Save to .env for persistence
-        with open(env_file, "w") as f:
-            f.write(f"STRAVA_CLIENT_ID={st_client_id}\n")
-            f.write(f"STRAVA_CLIENT_SECRET={st_client_secret}\n")
-            f.write(f"STRAVA_REFRESH_TOKEN={st_refresh_token}\n")
+        write_private_file(
+            env_file,
+            f"STRAVA_CLIENT_ID={st_client_id}\n"
+            f"STRAVA_CLIENT_SECRET={st_client_secret}\n"
+            f"STRAVA_REFRESH_TOKEN={st_refresh_token}\n",
+        )
 
     # 3. Apple Health Data
     print_header("Apple Health Data Import")
