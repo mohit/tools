@@ -32,16 +32,80 @@ def digest(path):
     return h.hexdigest()
 
 
+def private_temp(path):
+    """Create a mode-0600 sibling of *path* in a mode-0700 run directory.
+
+    Receipts list home-directory paths, including skipped credential files, so
+    they must never exist with a umask-derived mode, even briefly.
+    """
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    return fd, Path(tmp)
+
+
 def save(path, data):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    fd, tmp = private_temp(path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def read_receipt(path):
+    """Return the bytes of an existing receipt, or None; symlinks are refused."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise RuntimeError(f"Receipt is not a regular file: {path}")
+        return f.read()
+
+
+def open_journal(path, existing):
+    """Publish *existing* as a fresh mode-0600 journal and return it for appending.
+
+    A new inode keeps later records out of any handle opened on an older copy.
+    """
+    fd, tmp = private_temp(path)
+    log = os.fdopen(fd, "wb")
+    try:
+        log.write(existing or b"")
+        log.flush()
+        os.fsync(log.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        log.close()
+        tmp.unlink(missing_ok=True)
+        raise
+    return log
+
+
+def restrict_run(run):
+    """Drop group/other access from receipts already in a run directory."""
+    with os.scandir(run) as entries:
+        for entry in entries:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue
+            try:
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISREG(mode) and mode & 0o077:
+                    os.fchmod(fd, stat.S_IMODE(mode) & 0o700)
+            finally:
+                os.close(fd)
 
 
 def volume_info(path):
@@ -188,6 +252,7 @@ def scan(spec, root, run):
 
 
 def load(run):
+    restrict_run(run)
     return json.loads((Path(run) / "manifest.json").read_text())
 
 
@@ -228,10 +293,14 @@ def copy_entries(run):
                 os.link(previous, temporary)
                 linked += 1
             else:
-                with Path(e["source"]).open("rb") as src, temporary.open("xb") as dst:
-                    shutil.copyfileobj(src, dst, CHUNK)
-                    dst.flush()
-                    os.fsync(dst.fileno())
+                with Path(e["source"]).open("rb") as src:
+                    fd = os.open(
+                        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                    )
+                    with os.fdopen(fd, "wb") as dst:
+                        shutil.copyfileobj(src, dst, CHUNK)
+                        dst.flush()
+                        os.fsync(dst.fileno())
                 os.chmod(
                     temporary, stat.S_IMODE(Path(e["source"]).stat().st_mode) & 0o777
                 )
@@ -611,11 +680,10 @@ def cleanup(run):
         }
     )
     journal = run / "cleanup-journal.jsonl"
-    if journal.exists():
+    previous = read_receipt(journal)
+    if previous is not None:
         receipt["deleted"] = [
-            json.loads(line)
-            for line in journal.read_text().splitlines()
-            if line.strip()
+            json.loads(line) for line in previous.decode().splitlines() if line.strip()
         ]
     done = {e["source"] for e in receipt["deleted"]}
     # Preflight every remaining source and every destination before any new deletion.
@@ -624,28 +692,34 @@ def cleanup(run):
             raise RuntimeError("Destination changed; cleanup refused")
         if e["cleanup"] and e["source"] not in done and not unchanged(e):
             raise RuntimeError(f"Source changed; cleanup refused: {e['source']}")
-    for i, e in enumerate(m["entries"]):
-        if e["source"] in done:
-            continue
-        if not e["cleanup"]:
-            receipt["retained"].append(
-                {
-                    "source": e["source"],
-                    "reason": "explicitly retained for review or code",
-                }
-            )
-            continue
-        if not unchanged(e):
-            raise RuntimeError("Source changed immediately before deletion")
-        Path(e["source"]).unlink()
-        record = {"source": e["source"], "sha256": e["sha256"]}
-        receipt["deleted"].append(record)
-        with journal.open("a") as log:
-            log.write(json.dumps(record) + "\n")
+    log = None
+    try:
+        for i, e in enumerate(m["entries"]):
+            if e["source"] in done:
+                continue
+            if not e["cleanup"]:
+                receipt["retained"].append(
+                    {
+                        "source": e["source"],
+                        "reason": "explicitly retained for review or code",
+                    }
+                )
+                continue
+            if not unchanged(e):
+                raise RuntimeError("Source changed immediately before deletion")
+            if log is None:
+                log = open_journal(journal, previous)
+            Path(e["source"]).unlink()
+            record = {"source": e["source"], "sha256": e["sha256"]}
+            receipt["deleted"].append(record)
+            log.write((json.dumps(record) + "\n").encode())
             log.flush()
             os.fsync(log.fileno())
-        if i % 500 == 0:
-            print(f"Cleanup {i + 1}/{len(m['entries'])}", flush=True)
+            if i % 500 == 0:
+                print(f"Cleanup {i + 1}/{len(m['entries'])}", flush=True)
+    finally:
+        if log is not None:
+            log.close()
     receipt["finished_utc"] = datetime.now(UTC).isoformat()
     save(receipt_path, receipt)
     print(
