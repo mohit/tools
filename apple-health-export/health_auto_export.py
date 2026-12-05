@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover - optional dependency in some environmen
 # Derived from DATALAKE_ROOT; main() verifies the disk before ingesting or serving.
 DEFAULT_RAW_DIR = dp.configured_root() / "raw" / "apple-health" / "auto-export"
 DEFAULT_CURATED_DIR = dp.configured_root() / "curated" / "apple-health"
+TOKEN_ENV_VAR = "HEALTH_AUTO_EXPORT_TOKEN"
 _PARQUET_MERGE_LOCKS: dict[Path, threading.RLock] = {}
 _PARQUET_MERGE_LOCKS_GUARD = threading.Lock()
 
@@ -666,10 +667,13 @@ class HealthAutoExportIngestor:
         return workouts_tmp_path
 
 
-def create_app(ingestor: HealthAutoExportIngestor, token: str | None = None) -> Flask:
+def create_app(ingestor: HealthAutoExportIngestor, token: str) -> Flask:
     """Create Flask app for receiving Health Auto Export POST payloads."""
     if not HAS_FLASK:
         raise RuntimeError("flask is required to run the API server")
+    if not token or not token.strip():
+        raise ValueError("a non-empty bearer token is required to run the API server")
+    expected = f"Bearer {token}".encode("utf-8", "surrogatepass")
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
@@ -680,11 +684,9 @@ def create_app(ingestor: HealthAutoExportIngestor, token: str | None = None) -> 
 
     @app.post("/v1/health/auto-export")
     def ingest_auto_export():
-        if token:
-            auth_header = request.headers.get("Authorization", "")
-            expected = f"Bearer {token}"
-            if not secrets.compare_digest(auth_header, expected):
-                return jsonify({"error": "unauthorized"}), 401
+        auth_header = request.headers.get("Authorization", "").encode("utf-8", "surrogatepass")
+        if not secrets.compare_digest(auth_header, expected):
+            return jsonify({"error": "unauthorized"}), 401
 
         payload = request.get_json(silent=True)
         if payload is None:
@@ -724,11 +726,18 @@ def main() -> None:
     serve_parser = subparsers.add_parser("serve", help="Run REST API endpoint for Health Auto Export")
     serve_parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     serve_parser.add_argument("--port", type=int, default=8787, help="Bind port")
-    serve_parser.add_argument("--token", default=os.environ.get("HEALTH_AUTO_EXPORT_TOKEN"), help="Bearer token required by endpoint")
     serve_parser.add_argument("--raw-dir", help="Raw datalake root directory")
     serve_parser.add_argument("--curated-dir", help="Curated datalake directory")
 
     args = parser.parse_args()
+
+    token = None
+    if args.command == "serve":
+        # Never accept the bearer token as an argument: other local accounts can
+        # read any process's command line.
+        token = os.environ.get(TOKEN_ENV_VAR, "")
+        if not token.strip():
+            raise SystemExit(f"{TOKEN_ENV_VAR} must be set in the environment to run serve")
 
     try:
         raw_dir = dp.within_root(args.raw_dir or DEFAULT_RAW_DIR)
@@ -746,7 +755,7 @@ def main() -> None:
         print(json.dumps(result, indent=2))
         return
 
-    app = create_app(ingestor, token=args.token)
+    app = create_app(ingestor, token=token)
     app.run(host=args.host, port=args.port)
 
 
