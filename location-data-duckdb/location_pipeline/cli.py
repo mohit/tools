@@ -7,6 +7,7 @@ import datalake_paths as dp
 import yaml
 
 from .database import connect, init_db
+from .private_files import private_umask
 from .runner import run_enrichment, run_with_audit
 
 
@@ -54,10 +55,14 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    with private_umask():
+        _run(args)
+
+
+def _run(args: argparse.Namespace) -> None:
     if args.command == "init-db":
         db_path = _db_path(args.db_path)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = connect(str(db_path))
+        conn = connect(db_path)
         init_db(conn)
         print(f"Initialized DB at {db_path}")
         return
@@ -65,8 +70,7 @@ def main() -> None:
     cfg = _load_config(args.config)
     db_path = _db_path(cfg.get("db_path"))
     _verify_source_paths(cfg)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = connect(str(db_path))
+    conn = connect(db_path)
     init_db(conn)
 
     if args.command == "run-source":

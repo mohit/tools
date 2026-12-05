@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import duckdb
+
+from .private_files import make_private_directory, private_umask, restrict_existing_file
 
 DDL = """
 create table if not exists ingestion_runs (
@@ -87,8 +91,16 @@ create table if not exists place_enrichment_google (
 """
 
 
-def connect(db_path: str) -> duckdb.DuckDBPyConnection:
-    return duckdb.connect(db_path)
+def connect(db_path: str | Path) -> duckdb.DuckDBPyConnection:
+    """Open the location database, keeping it and its directory owner-only."""
+    if str(db_path) == ":memory:":
+        return duckdb.connect(":memory:")
+    path = Path(db_path)
+    make_private_directory(path.parent)
+    restrict_existing_file(path)
+    restrict_existing_file(path.with_name(path.name + ".wal"))
+    with private_umask():
+        return duckdb.connect(str(path))
 
 
 def init_db(conn: duckdb.DuckDBPyConnection) -> None:
