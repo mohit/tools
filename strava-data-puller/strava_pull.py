@@ -827,7 +827,7 @@ def main() -> None:
 
     access_token = get_access_token(client_id, client_secret, refresh_token)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    dp.make_private_dirs(out_dir)
 
     # Load existing activities for incremental sync
     existing_activities: list[dict] = []
@@ -911,7 +911,7 @@ def main() -> None:
     if not args.skip_parquet:
         export_parquet(out_dir)
         if curated_dir is not None:
-            curated_dir.mkdir(parents=True, exist_ok=True)
+            dp.make_private_dirs(curated_dir)
             _copy_parquet_to_curated(out_dir, curated_dir)
 
     print(f"Sync complete. Total library size: {len(final_activities)} activities.")

@@ -386,7 +386,7 @@ def write_json(path: Path, payload: Any) -> None:
 
 
 def write_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    dp.make_private_dirs(path.parent)
     with tempfile.NamedTemporaryFile(mode="w", suffix=".ndjson", delete=False, encoding="utf-8") as tmp:
         tmp_path = Path(tmp.name)
         for row in rows:

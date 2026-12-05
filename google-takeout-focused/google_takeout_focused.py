@@ -276,7 +276,7 @@ def _write_partitioned_parquet(
     written = 0
     for (year, month), group_rows in grouped.items():
         out_dir = dataset_root / f"year={year}" / f"month={month}"
-        out_dir.mkdir(parents=True, exist_ok=True)
+        dp.make_private_dirs(out_dir)
         out_path = out_dir / f"{source_token}.parquet"
 
         conn = duckdb.connect()
