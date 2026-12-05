@@ -85,6 +85,8 @@ Initialize the DuckDB file:
 location-pipeline init-db   # $DATALAKE_ROOT/databases/location-data-duckdb/location.duckdb
 ```
 
+The database, the Foursquare place cache, and the directories that hold them are kept owner-only (files `0600`, directories `0700`) on every run, whatever the umask. A directory you point `db_path` or `places_cache_path` at, or a Foursquare export directory that receives the default cache, is changed to `0700`.
+
 Run all configured sources:
 
 ```bash

@@ -9,6 +9,7 @@ from typing import Any
 
 import requests
 
+from ..private_files import write_private_text
 from .base import VisitRecord
 
 
@@ -198,5 +199,4 @@ def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _save_cache(cache_path: Path, cache: dict[str, dict[str, Any]]) -> None:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, ensure_ascii=True, sort_keys=True, indent=2), encoding="utf-8")
+    write_private_text(cache_path, json.dumps(cache, ensure_ascii=True, sort_keys=True, indent=2))
