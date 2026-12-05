@@ -33,6 +33,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import datalake_paths as dp
+from private_files import copy_private, make_private, private_dir
 
 SOURCE_TAG = "privacy_export"
 MISSING = {"", "not available", "not applicable", "n/a", "none", "null"}
@@ -469,9 +470,12 @@ def copy_to_raw(export_dir: Path, dest: Path, manifest: dict[str, str]) -> str:
             raise SystemExit(
                 f"{dest} already holds a different export. Raw is immutable: use another --label."
             )
+        make_private(dest)
         return "unchanged"
+    private_dir(dest)
     for rel in manifest:
-        dp.publish_file(export_dir / rel, dest / rel)
+        with dp.atomic_output(dest / rel) as tmp:
+            copy_private(export_dir / rel, tmp)
     dp.atomic_write_text(
         manifest_path,
         json.dumps({"source": "amazon privacy export (Your Orders)", "files": manifest}, indent=2, sort_keys=True) + "\n",

@@ -48,6 +48,7 @@ from typing import Any
 import datalake_paths as dp
 import duckdb
 from flask import Flask, Response, jsonify, request
+from private_files import make_private, private_dir, restrict_umask
 
 SERVICE = "amazon-orders-sync"
 VERSION = "0.1.0"
@@ -337,6 +338,7 @@ def write_raw_batch(
         # Raw is immutable: a batch file is written once and never replaced.
         raise FileExistsError(f"raw batch already exists: {final}")
     payload = {"received_at": received_at.isoformat() + "Z", "envelope": envelope}
+    private_dir(raw_dir)
     with dp.atomic_output(final) as tmp, gzip.open(tmp, "wt", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False)
     return final
@@ -401,7 +403,9 @@ class Store:
     def __init__(self, db_path: Path, read_only: bool = False):
         self.db_path = db_path
         if not read_only:
-            db_path.parent.mkdir(parents=True, exist_ok=True)
+            private_dir(db_path.parent)
+            make_private(db_path)
+            make_private(db_path.with_name(db_path.name + ".wal"))
         self.con = duckdb.connect(str(db_path), read_only=read_only)
         self.lock = threading.RLock()
         if not read_only:
@@ -619,6 +623,7 @@ class Store:
             "order_items": "order_id, item_key",
             "returns": "order_id, return_key",
         }
+        private_dir(curated_dir)
         with self.lock:
             for table, ordering in orderings.items():
                 final = curated_dir / f"{table}.parquet"
@@ -734,6 +739,10 @@ def create_app(config: Config, store: Store | None = None) -> Flask:
         raise SystemExit(
             "AMAZON_SYNC_TOKEN is not set. Set it (e.g. `openssl rand -hex 24`) or pass --no-auth."
         )
+    # Raw and curated files written before these directories were owner-only stay readable
+    # only through them, so close them off at startup rather than at the first write.
+    private_dir(config.raw_dir)
+    private_dir(config.curated_dir)
     store = store or Store(config.db_path)
     ingestor = Ingestor(config, store)
     app = Flask(__name__)
@@ -963,6 +972,8 @@ def cmd_curate(args: argparse.Namespace) -> int:
 def cmd_rebuild(args: argparse.Namespace) -> int:
     cfg = config_from_args(args)
     if cfg.db_path.exists():
+        private_dir(cfg.db_path.parent)
+        make_private(cfg.db_path)
         backup = cfg.db_path.with_suffix(f".{utcnow():%Y%m%dT%H%M%S}.bak")
         shutil.move(cfg.db_path, backup)
         print(f"moved existing database to {backup}")
@@ -1038,6 +1049,7 @@ def cmd_import_export(args: argparse.Namespace) -> int:
     cfg = config_from_args(args)  # verifies the datalake before any write
     store = _open_store_or_explain(cfg, read_only=False)
     try:
+        private_dir(cfg.raw_dir)
         dest = cfg.raw_dir / "exports" / label
         summary["raw_export"] = str(dest)
         summary["raw_copy"] = ax.copy_to_raw(export_dir, dest, manifest)
@@ -1144,6 +1156,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    restrict_umask()
     args = build_parser().parse_args(argv)
     return args.func(args)
 

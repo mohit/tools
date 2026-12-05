@@ -39,6 +39,7 @@ amazon-orders-sync/
 └── server/
     ├── amazon_orders_server.py  # Flask API + DuckDB + parquet export; serve|curate|rebuild|status|import-export
     ├── amazon_export_import.py  # Amazon "Request your data" export → the same records the extension sends
+    ├── private_files.py         # owner-only directories, files and umask for everything the server writes
     ├── tests/
     └── launchd/               # LaunchAgent to keep it running on macOS
 ```
@@ -80,6 +81,10 @@ with "no data was written". moer-mini is the only production writer. `--db`, `--
 to run against throwaway paths without touching the lake (tests and `npm run e2e` do this).
 Curated parquet is published atomically (new file renamed over the old one); raw batches are
 written once and never replaced.
+The database, raw batches, copied exports and parquet hold names, addresses and card
+last-four digits, so the server keeps them owner-only: it runs with umask 077 (also set as
+`Umask` in the LaunchAgent) and makes `databases/amazon-orders-sync/`, `raw/amazon/` and
+`curated/amazon/` mode 0700 on start, including directories created before this rule.
 
 Other commands:
 

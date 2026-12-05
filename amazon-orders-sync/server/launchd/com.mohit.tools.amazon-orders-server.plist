@@ -28,6 +28,9 @@
     <key>DATALAKE_ROOT</key>
     <string>/Volumes/MoErMedia/datalake.me</string>
   </dict>
+  <!-- 63 = octal 077: files the server creates are owner-only (plists have no octal). -->
+  <key>Umask</key>
+  <integer>63</integer>
   <key>ThrottleInterval</key>
   <integer>60</integer>
   <key>RunAtLoad</key>
