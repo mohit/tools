@@ -503,7 +503,7 @@ def append_parquet_partitions(
     written = 0
     for (year, month), group in df.groupby(["year", "month"]):
         part_dir = curated_root / f"year={year:04d}" / f"month={month:02d}"
-        part_dir.mkdir(parents=True, exist_ok=True)
+        dp.make_private_dirs(part_dir)
         out_file = part_dir / f"scrobbles_{run_id}_p{page:04d}.parquet"
         table = pa.Table.from_pandas(group.drop(columns=["year", "month"]), preserve_index=False)
         with dp.atomic_output(out_file) as tmp:
