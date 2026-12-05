@@ -144,18 +144,32 @@ python3 health_parser.py export.xml export-records \
 
 ### 5. Set Up Health Auto Export (Automated Incremental Sync)
 
-Run a local authenticated endpoint for Health Auto Export:
+`serve` reads its bearer token only from the `HEALTH_AUTO_EXPORT_TOKEN` environment
+variable and refuses to start without it. It has no command-line option for the token,
+because any local account can read a running process's arguments (`ps`). Keep the token
+in the Keychain and export it into the shell that starts the server:
+
+```bash
+# One-time: generate a token, then paste it at the security prompt
+openssl rand -hex 24
+security add-generic-password -s health-auto-export -a "$USER" -w
+
+# Each session
+export HEALTH_AUTO_EXPORT_TOKEN="$(security find-generic-password -s health-auto-export -w)"
+```
+
+Run the local authenticated endpoint (bound to loopback):
 
 ```bash
 python3 health_auto_export.py serve \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8787 \
-  --token "$HEALTH_AUTO_EXPORT_TOKEN" \
   --raw-dir $DATALAKE_ROOT/raw/apple-health/auto-export \
   --curated-dir $DATALAKE_ROOT/curated/apple-health
+# The bearer token comes from HEALTH_AUTO_EXPORT_TOKEN in the environment.
 ```
 
-> **Note:** `serve` uses Flask's built-in development server, which is suitable for personal/local use. If you need to expose this endpoint on a network, consider fronting with a production WSGI server such as gunicorn. The bearer token is the only auth layer.
+> **Note:** `serve` uses Flask's built-in development server, which is suitable for personal/local use. Keep it on `127.0.0.1`; to reach it from the phone, put an authenticated proxy in front of it (for example `tailscale serve --bg 8787`, which only accepts tailnet devices) rather than binding to `0.0.0.0`.
 
 Endpoint: `POST /v1/health/auto-export`
 
