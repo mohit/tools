@@ -1,12 +1,13 @@
 import argparse
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
-from datalake_paths import atomic_write_text
+from private_output import atomic_write_private_text, private_staging_dir, restrict_tree
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_CURATED_BASE = CURATED_ROOT
@@ -55,13 +56,11 @@ def fetch_recent_tracks(developer_token: str, user_token: str) -> dict:
 
 def write_raw_snapshot(raw_root: Path, payload: dict) -> Path:
     out_path = raw_root / f"recent_played_{payload['fetched_at_utc']}.json"
-    atomic_write_text(out_path, json.dumps(payload, indent=2))
+    atomic_write_private_text(out_path, json.dumps(payload, indent=2))
     return out_path
 
 
 def upsert_curated(payload: dict, curated_root: Path) -> int:
-    curated_root.mkdir(parents=True, exist_ok=True)
-
     con = duckdb.connect()
     try:
         ingested_at = payload["fetched_at_utc"]
@@ -132,12 +131,7 @@ SELECT * FROM deduped
         else:
             merged_query = incoming_query
 
-        tmp_root = curated_root.parent / f".tmp_recent_played_{int(time.time())}"
-        if tmp_root.exists():
-            import shutil
-
-            shutil.rmtree(tmp_root)
-        tmp_root.mkdir(parents=True, exist_ok=True)
+        tmp_root = private_staging_dir(curated_root.parent, prefix=".tmp_recent_played_")
 
         con.sql(
             f"""
@@ -152,8 +146,7 @@ TO '{str(tmp_root).replace("'", "''")}'
             f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
         ).fetchone()[0]
 
-        import shutil
-
+        restrict_tree(tmp_root)
         if curated_root.exists():
             shutil.rmtree(curated_root)
         tmp_root.rename(curated_root)

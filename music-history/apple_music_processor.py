@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from private_output import private_staging_dir, restrict_tree
 
 DEFAULT_RAW_BASE = RAW_ROOT
 
@@ -161,8 +162,6 @@ def _existing_parquet_glob(curated_root: Path) -> str:
 
 
 def process_csv(csv_path: Path, curated_root: Path) -> dict:
-    curated_root.mkdir(parents=True, exist_ok=True)
-
     con = duckdb.connect()
     try:
         normalized_query = _build_normalized_query(csv_path)
@@ -223,10 +222,7 @@ SELECT * FROM deduped
         else:
             merged_query = incoming_deduped_query
 
-        tmp_output = curated_root.parent / f".tmp_play_activity_{int(time.time())}"
-        if tmp_output.exists():
-            shutil.rmtree(tmp_output)
-        tmp_output.mkdir(parents=True, exist_ok=True)
+        tmp_output = private_staging_dir(curated_root.parent, prefix=".tmp_play_activity_")
 
         con.sql(
             f"""
@@ -241,6 +237,7 @@ TO '{str(tmp_output).replace("'", "''")}'
             f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
         ).fetchone()[0]
 
+        restrict_tree(tmp_output)
         if curated_root.exists():
             shutil.rmtree(curated_root)
         tmp_output.rename(curated_root)
