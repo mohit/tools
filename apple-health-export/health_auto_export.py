@@ -6,7 +6,10 @@ import contextlib
 import json
 import os
 import secrets
+import shutil
+import stat
 import sys
+import tempfile
 import threading
 import uuid
 from collections.abc import Callable
@@ -41,8 +44,42 @@ except ImportError:  # pragma: no cover - optional dependency in some environmen
 # Derived from DATALAKE_ROOT; main() verifies the disk before ingesting or serving.
 DEFAULT_RAW_DIR = dp.configured_root() / "raw" / "apple-health" / "auto-export"
 DEFAULT_CURATED_DIR = dp.configured_root() / "curated" / "apple-health"
+# Health samples must not be readable by other local accounts, whatever the umask.
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
 _PARQUET_MERGE_LOCKS: dict[Path, threading.RLock] = {}
 _PARQUET_MERGE_LOCKS_GUARD = threading.Lock()
+
+
+def _ensure_private_dir(path: Path) -> None:
+    """Create missing components of *path* as 0700 and make *path* itself 0700.
+
+    Pre-existing ancestors (the datalake volume, ``raw/``) are left unchanged.
+    """
+    missing: list[Path] = []
+    current = path
+    while not current.is_dir():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=PRIVATE_DIR_MODE)
+        except FileExistsError:
+            if not directory.is_dir():
+                raise
+            continue
+        os.chmod(directory, PRIVATE_DIR_MODE)
+    if stat.S_IMODE(path.stat().st_mode) != PRIVATE_DIR_MODE:
+        os.chmod(path, PRIVATE_DIR_MODE)
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, PRIVATE_FILE_MODE)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        if hasattr(os, "fchmod"):
+            os.fchmod(handle.fileno(), PRIVATE_FILE_MODE)
+        handle.write(text)
 
 
 def _get_parquet_merge_lock(curated_dir: Path) -> threading.RLock:
@@ -105,6 +142,7 @@ class HealthAutoExportIngestor:
         self.workouts_parquet = self.curated_dir / "health_workouts.parquet"
         self._parquet_merge_lock_file = self.curated_dir / ".parquet_merge.lock"
         self._parquet_merge_lock = _get_parquet_merge_lock(self.curated_dir)
+        self._staging_dir: Path | None = None
 
     def ingest_payload(self, payload: Any, request_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
         records, workouts, errors = self._normalize_payload(payload)
@@ -119,7 +157,8 @@ class HealthAutoExportIngestor:
     def _write_raw_payload(self, payload: Any, request_metadata: dict[str, Any] | None = None) -> Path:
         now = datetime.now(UTC)
         raw_day_dir = self.raw_dir / now.strftime("%Y") / now.strftime("%m") / now.strftime("%d")
-        raw_day_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(self.raw_dir)
+        _ensure_private_dir(raw_day_dir)
 
         raw_file = raw_day_dir / f"health_auto_export_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex}.json"
         envelope = {
@@ -127,7 +166,7 @@ class HealthAutoExportIngestor:
             "request_metadata": request_metadata or {},
             "payload": payload,
         }
-        raw_file.write_text(json.dumps(envelope, ensure_ascii=True), encoding="utf-8")
+        _write_private_text(raw_file, json.dumps(envelope, ensure_ascii=True))
         return raw_file
 
     def _normalize_payload(self, payload: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
@@ -231,7 +270,7 @@ class HealthAutoExportIngestor:
         # Serialize the full merge lifecycle so parallel requests cannot clobber
         # each other's parquet read-modify-write updates.
         with self._acquire_merge_lock():
-            self.curated_dir.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(self.curated_dir)
             # Defensive dedupe: keep merge behavior safe even if future callers
             # bypass _normalize_payload.
             records, workouts = self._dedupe_normalized_batches(records, workouts)
@@ -256,21 +295,31 @@ class HealthAutoExportIngestor:
                 for row in workouts
             ]
 
-            records_tmp_path = None
-            workouts_tmp_path = None
-            with duckdb.connect(":memory:") as con:
-                con.execute("BEGIN TRANSACTION")
-                try:
-                    records_tmp_path = self._write_records_parquet(con, records_with_lineage)
-                    workouts_tmp_path = self._write_workouts_parquet(con, workouts_with_lineage)
-                    con.execute("COMMIT")
-                except Exception:
-                    con.execute("ROLLBACK")
-                    for p in [records_tmp_path, workouts_tmp_path]:
-                        if p is not None and p.exists():
-                            p.unlink(missing_ok=True)
-                    raise
-            self._promote_parquet_outputs(records_tmp_path, workouts_tmp_path)
+            # DuckDB creates COPY targets with the umask mode, so write them inside
+            # a fresh 0700 directory and make them 0600 before they are promoted.
+            staging_dir = Path(tempfile.mkdtemp(prefix=".parquet_staging.", dir=self.curated_dir))
+            self._staging_dir = staging_dir
+            try:
+                records_tmp_path = None
+                workouts_tmp_path = None
+                with duckdb.connect(":memory:") as con:
+                    con.execute("BEGIN TRANSACTION")
+                    try:
+                        records_tmp_path = self._write_records_parquet(con, records_with_lineage)
+                        workouts_tmp_path = self._write_workouts_parquet(con, workouts_with_lineage)
+                        con.execute("COMMIT")
+                    except Exception:
+                        con.execute("ROLLBACK")
+                        for p in [records_tmp_path, workouts_tmp_path]:
+                            if p is not None and p.exists():
+                                p.unlink(missing_ok=True)
+                        raise
+                for p in (records_tmp_path, workouts_tmp_path):
+                    os.chmod(p, PRIVATE_FILE_MODE)
+                self._promote_parquet_outputs(records_tmp_path, workouts_tmp_path)
+            finally:
+                self._staging_dir = None
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
         return {
             "records_ingested": len(records_with_lineage),
@@ -286,7 +335,7 @@ class HealthAutoExportIngestor:
 
     @contextlib.contextmanager
     def _acquire_process_merge_lock(self):
-        self._parquet_merge_lock_file.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(self._parquet_merge_lock_file.parent)
         with self._parquet_merge_lock_file.open("a+b") as lock_file:
             if fcntl is not None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -457,6 +506,11 @@ class HealthAutoExportIngestor:
             if had_workouts_backup and workouts_backup_path.exists():
                 workouts_backup_path.unlink()
 
+    def _require_staging_dir(self) -> Path:
+        if self._staging_dir is None:
+            raise RuntimeError("parquet outputs must be written inside _merge_to_parquet")
+        return self._staging_dir
+
     def _write_records_parquet(self, con: duckdb.DuckDBPyConnection, records: list[dict[str, Any]]) -> Path:
         con.execute(
             """
@@ -549,9 +603,7 @@ class HealthAutoExportIngestor:
             WHERE row_num = 1
             """
         )
-        records_tmp_path = self.records_parquet.with_name(
-            f"{self.records_parquet.name}.{uuid.uuid4().hex}.tmp"
-        )
+        records_tmp_path = self._require_staging_dir() / f"{self.records_parquet.name}.{uuid.uuid4().hex}.tmp"
         con.execute(
             "COPY deduped_records TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
             [str(records_tmp_path)],
@@ -656,9 +708,7 @@ class HealthAutoExportIngestor:
             WHERE row_num = 1
             """
         )
-        workouts_tmp_path = self.workouts_parquet.with_name(
-            f"{self.workouts_parquet.name}.{uuid.uuid4().hex}.tmp"
-        )
+        workouts_tmp_path = self._require_staging_dir() / f"{self.workouts_parquet.name}.{uuid.uuid4().hex}.tmp"
         con.execute(
             "COPY deduped_workouts TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
             [str(workouts_tmp_path)],
