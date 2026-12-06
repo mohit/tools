@@ -1,9 +1,87 @@
 """DuckDB database schema and operations for personal data reflection."""
 
+import os
+import stat
 from datetime import datetime
 from pathlib import Path
 
 import duckdb
+
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+
+def _same_file(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _lstat_entry(name: str, dir_fd: int) -> os.stat_result | None:
+    try:
+        return os.lstat(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+
+
+def _tighten_entry(name: str, dir_fd: int, expected: os.stat_result | None = None) -> bool:
+    """Set an existing regular file in *dir_fd* to owner-only; False if it is absent."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            raise PermissionError(f"{name} is not a regular file owned by the current user")
+        if expected is not None and not _same_file(st, expected):
+            raise PermissionError(f"{name} was replaced while the database was being opened")
+        os.fchmod(fd, PRIVATE_FILE_MODE)
+    finally:
+        os.close(fd)
+    return True
+
+
+def connect_private(db_path: str | Path) -> duckdb.DuckDBPyConnection:
+    """Open (creating if needed) a DuckDB file that only the current account can read.
+
+    DuckDB creates the database and its write-ahead log with the process umask
+    and refuses a pre-created empty file, so the containing directory is made
+    owner-only before DuckDB touches it. That directory is what keeps the
+    files unreachable while they briefly exist at the default mode.
+    """
+    db_path = Path(db_path)
+    directory = db_path.parent
+    name = db_path.name
+    wal_name = f"{name}.wal"
+    directory.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        dir_stat = os.fstat(dir_fd)
+        if dir_stat.st_uid != os.geteuid():
+            raise PermissionError(
+                f"Refusing to open {db_path}: {directory} is not owned by the current user, "
+                "so it cannot be made private"
+            )
+        os.fchmod(dir_fd, PRIVATE_DIR_MODE)
+
+        existing = _lstat_entry(name, dir_fd)
+        if existing is not None and not stat.S_ISREG(existing.st_mode):
+            raise PermissionError(f"{db_path} is not a regular file")
+        _tighten_entry(wal_name, dir_fd)
+
+        con = duckdb.connect(str(db_path))
+        try:
+            if not _same_file(os.stat(directory), dir_stat):
+                raise PermissionError(f"{directory} was replaced while the database was being opened")
+            if not _tighten_entry(name, dir_fd, existing):
+                raise PermissionError(f"{db_path} disappeared while the database was being opened")
+            _tighten_entry(wal_name, dir_fd)
+        except BaseException:
+            con.close()
+            raise
+    finally:
+        os.close(dir_fd)
+    return con
 
 
 class ReflectionDB:
@@ -12,8 +90,7 @@ class ReflectionDB:
     def __init__(self, db_path: str = "./data/reflection.duckdb"):
         """Initialize database connection and create schema if needed."""
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.con = duckdb.connect(str(self.db_path))
+        self.con = connect_private(self.db_path)
         self._create_schema()
 
     def _create_schema(self):
