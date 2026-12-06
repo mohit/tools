@@ -195,7 +195,6 @@ class Config:
         )
     )
     export_delay_s: float = 15.0
-    allow_no_auth: bool = False
     # Extra exact browser origins allowed besides extension pages (comma list in env).
     allowed_origins: frozenset[str] = field(
         default_factory=lambda: frozenset(
@@ -730,9 +729,13 @@ def _read_body() -> Any:
 
 
 def create_app(config: Config, store: Store | None = None) -> Flask:
-    if not config.token and not config.allow_no_auth:
+    # The listener is a TCP port that every account on the machine can open, and tailnet ACLs
+    # don't apply to local connections, so the bearer token is the only thing between another
+    # local user and the orders. There is deliberately no way to run without it.
+    if not (config.token or "").strip():
         raise SystemExit(
-            "AMAZON_SYNC_TOKEN is not set. Set it (e.g. `openssl rand -hex 24`) or pass --no-auth."
+            "AMAZON_SYNC_TOKEN is not set. Set it (e.g. `openssl rand -hex 24`); "
+            "the API never runs without a bearer token."
         )
     store = store or Store(config.db_path)
     ingestor = Ingestor(config, store)
@@ -745,17 +748,17 @@ def create_app(config: Config, store: Store | None = None) -> Flask:
     }
 
     def authorized() -> Response | None:
+        header = request.headers.get("Authorization", "")
+        supplied = header[7:] if header.startswith("Bearer ") else ""
+        if not hmac.compare_digest(supplied.encode(), config.token.encode()):
+            return jsonify(error="unauthorized"), 401
         if config.allowed_tailscale_users:
-            # Set by `tailscale serve` for requests from tailnet users. Only meaningful when this
-            # server listens on localhost behind tailscale serve.
+            # `tailscale serve` replaces this header with the tailnet identity, but a direct
+            # connection to the port can send any value. It can only narrow access granted by
+            # the token above, never grant it.
             login = request.headers.get("Tailscale-User-Login", "")
             if login not in config.allowed_tailscale_users:
                 return jsonify(error="tailscale user not allowed"), 403
-        if config.token:
-            header = request.headers.get("Authorization", "")
-            supplied = header[7:] if header.startswith("Bearer ") else ""
-            if not hmac.compare_digest(supplied.encode(), config.token.encode()):
-                return jsonify(error="unauthorized"), 401
         return None
 
     def origin_allowed(origin: str) -> bool:
@@ -766,7 +769,7 @@ def create_app(config: Config, store: Store | None = None) -> Flask:
         # Browsers attach Origin to cross-site requests. This API holds personal data and has no
         # web UI, so only the extension's pages (and explicitly configured origins) may call it
         # from a browser. Without this, a web page could POST records with a "simple" request
-        # (no preflight), or read everything when the server runs with --no-auth.
+        # (no preflight).
         # Non-browser clients (curl, scripts) send no Origin and are unaffected.
         origin = request.headers.get("Origin")
         if origin is not None and not origin_allowed(origin):
@@ -918,6 +921,11 @@ def resolve_storage(
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
+    if getattr(args, "no_auth", False):
+        raise SystemExit(
+            "--no-auth was removed: the port is reachable by every account on this machine and "
+            "tailnet ACLs don't apply to local connections. Set AMAZON_SYNC_TOKEN instead."
+        )
     db_path, raw_dir, curated_dir = resolve_storage(
         getattr(args, "db", None),
         getattr(args, "raw_dir", None),
@@ -926,9 +934,6 @@ def config_from_args(args: argparse.Namespace) -> Config:
     cfg = Config(raw_dir=raw_dir, curated_dir=curated_dir, db_path=db_path)
     if getattr(args, "export_delay", None) is not None:
         cfg.export_delay_s = args.export_delay
-    if getattr(args, "no_auth", False):
-        cfg.allow_no_auth = True
-        cfg.token = None
     return cfg
 
 
@@ -1101,11 +1106,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Seconds to debounce parquet export (default 15)",
     )
-    serve.add_argument(
-        "--no-auth",
-        action="store_true",
-        help="Disable the bearer token (tailnet ACLs only)",
-    )
+    serve.add_argument("--no-auth", action="store_true", help=argparse.SUPPRESS)
     serve.set_defaults(func=cmd_serve)
 
     for name, func, help_text in (
