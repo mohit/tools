@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import datalake_paths as dp
 import requests
 
 from .base import VisitRecord
@@ -197,6 +199,29 @@ def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
     return cache
 
 
+def _make_private_dirs(directory: Path) -> None:
+    missing: list[Path] = []
+    current = directory
+    while not current.is_dir():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for path in reversed(missing):
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            if not path.is_dir():
+                raise
+
+
 def _save_cache(cache_path: Path, cache: dict[str, dict[str, Any]]) -> None:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, ensure_ascii=True, sort_keys=True, indent=2), encoding="utf-8")
+    """The cache holds visited venues' coordinates and addresses: always publish
+    a fresh 0600 inode, never write through an existing file, symlink or link."""
+    data = json.dumps(cache, ensure_ascii=True, sort_keys=True, indent=2).encode("utf-8")
+    _make_private_dirs(cache_path.parent)
+    with dp.atomic_output(cache_path) as tmp:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
