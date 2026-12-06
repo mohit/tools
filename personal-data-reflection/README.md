@@ -81,7 +81,7 @@ The easiest way to get started is using the interactive setup script, which guid
     -   **Strava**: You'll need your Client ID and Secret from [Strava API Settings](https://www.strava.com/settings/api).
 
 3.  **View Dashboard**:
-    The script will automatically launch the dashboard at `http://localhost:5001`.
+    The script will automatically launch the dashboard on port 5001 and print a login URL (`http://localhost:5001/?token=...`).
 
 ## Manual Data Import
 
@@ -132,8 +132,15 @@ uv run reflect.py analyze                    # Run correlation analysis
 uv run reflect.py serve                      # Launch web dashboard
 uv run reflect.py serve --port 8080          # Custom port
 # The dashboard binds only to localhost. From another Mac, forward the port:
-#   ssh -N -L 5000:127.0.0.1:5000 moer-mini.local   then open http://localhost:5000
+#   ssh -N -L 5000:127.0.0.1:5000 moer-mini.local   then open the printed login URL
 ```
+
+Every dashboard request needs the secret in `REFLECT_DASHBOARD_SECRET`. If it is
+unset, `serve` generates a random one for that run and prints the login URL
+(`http://localhost:<port>/?token=...`); opening it sets an HttpOnly cookie for the
+browser. API clients send `Authorization: Bearer <secret>`. Other accounts on the
+machine can connect to localhost, so loopback alone is not treated as authentication.
+The interactive Werkzeug debugger stays off, including with `--debug`.
 
 ### Web Dashboard
 
@@ -245,7 +252,7 @@ The tool can generate insights like:
 - All data stays local on your machine
 - No cloud uploads or external services
 - DuckDB database is stored locally
-- Web dashboard only accessible on localhost by default
+- Web dashboard binds to localhost and requires a per-run secret (`REFLECT_DASHBOARD_SECRET`) on every request
 
 ## License
 
