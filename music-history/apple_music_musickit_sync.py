@@ -6,7 +6,7 @@ from pathlib import Path
 
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
-from datalake_paths import atomic_write_text
+from private_files import make_tree_private, open_private_dir, write_private_text
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_CURATED_BASE = CURATED_ROOT
@@ -55,7 +55,7 @@ def fetch_recent_tracks(developer_token: str, user_token: str) -> dict:
 
 def write_raw_snapshot(raw_root: Path, payload: dict) -> Path:
     out_path = raw_root / f"recent_played_{payload['fetched_at_utc']}.json"
-    atomic_write_text(out_path, json.dumps(payload, indent=2))
+    write_private_text(out_path, json.dumps(payload, indent=2))
     return out_path
 
 
@@ -137,20 +137,23 @@ SELECT * FROM deduped
             import shutil
 
             shutil.rmtree(tmp_root)
-        tmp_root.mkdir(parents=True, exist_ok=True)
-
-        con.sql(
-            f"""
+        tmp_fd = open_private_dir(tmp_root)
+        try:
+            con.sql(
+                f"""
 COPY ({merged_query})
 TO '{str(tmp_root).replace("'", "''")}'
 (FORMAT PARQUET, PARTITION_BY (year, month))
 """
-        )
+            )
 
-        parquet_glob = str(tmp_root / "year=*" / "month=*" / "*.parquet").replace("'", "''")
-        row_count = con.sql(
-            f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
-        ).fetchone()[0]
+            parquet_glob = str(tmp_root / "year=*" / "month=*" / "*.parquet").replace("'", "''")
+            row_count = con.sql(
+                f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
+            ).fetchone()[0]
+            make_tree_private(tmp_fd)
+        finally:
+            os.close(tmp_fd)
 
         import shutil
 

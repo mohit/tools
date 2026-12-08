@@ -1,4 +1,5 @@
 import argparse
+import os
 import time
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from config import (
 
 # Config
 from config import CURATED_ROOT as _CURATED_BASE
+from private_files import make_tree_private, open_private_dir
 
 JSONL_PATH = Path("apple_music_history.jsonl").absolute()
 CURATED_ROOT = _CURATED_BASE / "apple_music/library"
@@ -104,7 +106,7 @@ def ingest(strict_freshness: bool = False) -> None:
     print(f"Ingesting {JSONL_PATH}...")
 
     # Ensure target directory exists
-    CURATED_ROOT.mkdir(parents=True, exist_ok=True)
+    curated_fd = open_private_dir(CURATED_ROOT)
 
     con = duckdb.connect(str(CATALOG_DB))
 
@@ -139,6 +141,8 @@ def ingest(strict_freshness: bool = False) -> None:
         TO '{CURATED_ROOT}'
         (FORMAT PARQUET, PARTITION_BY (year, month), OVERWRITE_OR_IGNORE TRUE)
     """)
+    make_tree_private(curated_fd)
+    os.close(curated_fd)
 
     # 3. Create a View in the Catalog
     print("Updating Catalog View...")
