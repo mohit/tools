@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from private_output import write_private_file
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_RAW_ROOT = DEFAULT_RAW_BASE / "apple-music"
@@ -29,7 +30,6 @@ def _is_play_activity_csv_name(name: str) -> bool:
 def _extract_play_activity(zip_path: Path, output_root: Path) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     target_dir = output_root / stamp
-    target_dir.mkdir(parents=True, exist_ok=True)
 
     extracted = None
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -37,8 +37,8 @@ def _extract_play_activity(zip_path: Path, output_root: Path) -> Path:
             if _is_play_activity_csv_name(name):
                 filename = Path(name).name
                 out_path = target_dir / filename
-                with zf.open(name) as src, out_path.open("wb") as dst:
-                    dst.write(src.read())
+                with zf.open(name) as src:
+                    write_private_file(out_path, src.read())
                 extracted = out_path
                 break
 
