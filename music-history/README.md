@@ -122,6 +122,11 @@ python export_apple_music.py      # Export to JSONL
 python ingest_apple_music.py      # Ingest into curated parquet
 ```
 
+Every writer in this tool keeps listening history owner-only: output directories are
+`0700` and files `0600` from the moment they are created (`private_output.py`).
+Re-running an ingest also tightens the output directory it writes to, including files
+left there by earlier runs.
+
 ## Example Query
 
 ```sql

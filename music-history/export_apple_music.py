@@ -3,6 +3,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from datalake_paths import atomic_write_text
+from private_output import private_umask
+
 
 def get_apple_music_data():
     jxa_script = """
@@ -63,9 +66,8 @@ def main():
     output_path = Path("apple_music_history.jsonl")
     print(f"Writing {len(data)} records to {output_path}...")
 
-    with output_path.open("w") as f:
-        for entry in data:
-            f.write(json.dumps(entry) + "\n")
+    with private_umask():
+        atomic_write_text(output_path, "".join(json.dumps(entry) + "\n" for entry in data))
 
     print("Done.")
 

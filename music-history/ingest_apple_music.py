@@ -17,6 +17,7 @@ from config import (
 
 # Config
 from config import CURATED_ROOT as _CURATED_BASE
+from private_output import staged_private_output
 
 JSONL_PATH = Path("apple_music_history.jsonl").absolute()
 CURATED_ROOT = _CURATED_BASE / "apple_music/library"
@@ -103,9 +104,6 @@ def ingest(strict_freshness: bool = False) -> None:
 
     print(f"Ingesting {JSONL_PATH}...")
 
-    # Ensure target directory exists
-    CURATED_ROOT.mkdir(parents=True, exist_ok=True)
-
     con = duckdb.connect(str(CATALOG_DB))
 
     # 1. Read JSONL and Transform
@@ -134,11 +132,12 @@ def ingest(strict_freshness: bool = False) -> None:
 
     # 2. Write to Parquet (Partitioned)
     print(f"Writing partitioned parquet to {CURATED_ROOT}...")
-    con.sql(f"""
-        COPY ({query})
-        TO '{CURATED_ROOT}'
-        (FORMAT PARQUET, PARTITION_BY (year, month), OVERWRITE_OR_IGNORE TRUE)
-    """)
+    with staged_private_output(CURATED_ROOT) as staging:
+        con.sql(f"""
+            COPY ({query})
+            TO '{staging}'
+            (FORMAT PARQUET, PARTITION_BY (year, month), OVERWRITE_OR_IGNORE TRUE)
+        """)
 
     # 3. Create a View in the Catalog
     print("Updating Catalog View...")

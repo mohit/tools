@@ -19,6 +19,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_output import private_writes, restrict_tree
+
 API = "https://ws.audioscrobbler.com/2.0/"
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 5
@@ -431,9 +434,10 @@ def normalize(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def write_raw_page(raw_root: Path, run_id: int, page: int, rows: list[dict[str, Any]]) -> Path:
     raw_path = raw_root / f"recent_{run_id}_page_{page:04d}.jsonl"
-    dp.atomic_write_text(
-        raw_path, "".join(json.dumps(row, default=str, sort_keys=True) + "\n" for row in rows)
-    )
+    with private_writes(raw_root):
+        dp.atomic_write_text(
+            raw_path, "".join(json.dumps(row, default=str, sort_keys=True) + "\n" for row in rows)
+        )
     return raw_path
 
 
@@ -501,14 +505,15 @@ def append_parquet_partitions(
     df["month"] = df["played_at_utc"].dt.month.astype(int)
 
     written = 0
-    for (year, month), group in df.groupby(["year", "month"]):
-        part_dir = curated_root / f"year={year:04d}" / f"month={month:02d}"
-        part_dir.mkdir(parents=True, exist_ok=True)
-        out_file = part_dir / f"scrobbles_{run_id}_p{page:04d}.parquet"
-        table = pa.Table.from_pandas(group.drop(columns=["year", "month"]), preserve_index=False)
-        with dp.atomic_output(out_file) as tmp:
-            pq.write_table(table, tmp)
-        written += len(group)
+    with private_writes(curated_root):
+        for (year, month), group in df.groupby(["year", "month"]):
+            part_dir = curated_root / f"year={year:04d}" / f"month={month:02d}"
+            part_dir.mkdir(parents=True, exist_ok=True)
+            out_file = part_dir / f"scrobbles_{run_id}_p{page:04d}.parquet"
+            table = pa.Table.from_pandas(group.drop(columns=["year", "month"]), preserve_index=False)
+            with dp.atomic_output(out_file) as tmp:
+                pq.write_table(table, tmp)
+            written += len(group)
     return written
 
 
@@ -552,6 +557,10 @@ def main() -> None:
     api_key = load_env("LASTFM_API_KEY")
     raw_root = DEFAULT_RAW_ROOT / "lastfm"
     curated_root = DEFAULT_CURATED_ROOT / "lastfm" / "scrobbles"
+    # Per-page writes only keep new files private; tighten earlier runs' output once.
+    for output_root in (raw_root, curated_root):
+        if output_root.exists():
+            restrict_tree(output_root)
 
     # Keep the raw persisted value separately so staleness detection can
     # distinguish "first ever run" from "last scrobble was N days ago".

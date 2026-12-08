@@ -7,6 +7,7 @@ from pathlib import Path
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
 from datalake_paths import atomic_write_text
+from private_output import private_output
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_CURATED_BASE = CURATED_ROOT
@@ -55,13 +56,17 @@ def fetch_recent_tracks(developer_token: str, user_token: str) -> dict:
 
 def write_raw_snapshot(raw_root: Path, payload: dict) -> Path:
     out_path = raw_root / f"recent_played_{payload['fetched_at_utc']}.json"
-    atomic_write_text(out_path, json.dumps(payload, indent=2))
+    with private_output(raw_root):
+        atomic_write_text(out_path, json.dumps(payload, indent=2))
     return out_path
 
 
 def upsert_curated(payload: dict, curated_root: Path) -> int:
-    curated_root.mkdir(parents=True, exist_ok=True)
+    with private_output(curated_root):
+        return _upsert_curated(payload, curated_root)
 
+
+def _upsert_curated(payload: dict, curated_root: Path) -> int:
     con = duckdb.connect()
     try:
         ingested_at = payload["fetched_at_utc"]
