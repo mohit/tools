@@ -30,8 +30,9 @@ combined with other public information.
 `databases/`, `state/<tool>/` — e.g. `state/gcal-backup/calendars.json`), environment
 variables, or the Keychain. Code reads them at runtime.
 
-**Enforcement:** CI runs `scripts/check_public_safety.py` and gitleaks. Run the script before
-pushing. It catches patterns, not intent: a clean scan does not make real data acceptable.
+**Enforcement:** CI runs `scripts/check_public_safety.py`, `scripts/check_openssl.py`, and gitleaks.
+Run the public-safety script before pushing. It catches patterns, not intent: a clean scan does not
+make real data acceptable.
 If real data is ever committed, treat it as already public: tell the user, remove it from all
 branches and history, and request a cache purge from GitHub.
 
@@ -47,7 +48,7 @@ location-data-duckdb/    # Location/checkin data → DuckDB pipeline (Python)
 music-history/           # Last.fm + Apple Music ingestion (Python, parquet)
 personal-assistant-ios/  # iOS app (Swift)
 personal-data-reflection/ # Health dashboard — Flask API + DuckDB (Python, uv)
-scripts/                 # Standalone utility scripts (gcal_backup.py)
+scripts/                 # Standalone utility scripts (gcal_backup.py, check_public_safety.py, check_openssl.py)
 strava-data-puller/      # Strava API → raw JSON + curated parquet (Python, DuckDB)
 ```
 
