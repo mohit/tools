@@ -5,11 +5,38 @@ Apple Health Data Parser
 Parse exported Apple Health XML data and convert to useful formats (CSV, JSON).
 """
 
+import contextlib
 import csv
+import os
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
+
+
+@contextlib.contextmanager
+def _private_csv_file(output_path):
+    """Yield a text handle whose contents replace *output_path* as an owner-only (0600) file.
+
+    The data is written to a new file created 0600 beside the target and renamed over it,
+    so an existing file's looser mode or other hard links never receive the rows.
+    """
+    output_path = Path(output_path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', newline='', encoding='utf-8') as f:
+            os.fchmod(f.fileno(), 0o600)
+            yield f
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, output_path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            tmp_path.unlink()
 
 
 class HealthDataParser:
@@ -133,7 +160,7 @@ class HealthDataParser:
         output_path = Path(output_file)
         print(f"\nWriting {len(records)} records to {output_path}...")
 
-        with open(output_path, 'w', newline='', encoding='utf-8') as f:
+        with _private_csv_file(output_path) as f:
             # Get all unique keys across all records
             all_keys = set()
             for record in records:
@@ -201,7 +228,7 @@ class HealthDataParser:
         output_path = Path(output_file)
         print(f"Writing {len(workouts)} workouts to {output_path}...")
 
-        with open(output_path, 'w', newline='', encoding='utf-8') as f:
+        with _private_csv_file(output_path) as f:
             # Get all unique keys
             all_keys = set()
             for workout in workouts:
