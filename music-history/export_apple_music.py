@@ -1,5 +1,8 @@
+import contextlib
 import json
+import os
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -63,11 +66,34 @@ def main():
     output_path = Path("apple_music_history.jsonl")
     print(f"Writing {len(data)} records to {output_path}...")
 
-    with output_path.open("w") as f:
-        for entry in data:
-            f.write(json.dumps(entry) + "\n")
+    write_private_jsonl(output_path, data)
 
     print("Done.")
+
+
+def write_private_jsonl(output_path: Path, rows: list[dict]) -> None:
+    """Publish *rows* as an owner-only (0600) file, replacing any existing one.
+
+    Rewriting an existing file in place would keep its mode (and any hard-linked
+    alias), so the rows go to a fresh mkstemp file, which is created 0600 with
+    O_EXCL, and that file is renamed over *output_path*.
+    """
+    output_path = output_path.absolute()
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            for entry in rows:
+                f.write(json.dumps(entry) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, output_path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_name)
+        raise
 
 if __name__ == "__main__":
     main()
