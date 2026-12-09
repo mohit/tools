@@ -50,7 +50,7 @@ Launch the interactive web dashboard:
 python reflect.py serve
 ```
 
-Then open http://localhost:5000 in your browser to explore:
+Then open the login URL it prints (`http://localhost:5000/?token=...`) in your browser to explore:
 - Monthly statistics and trends
 - Personalized insights (highlights, lowlights, patterns)
 - Correlation analysis

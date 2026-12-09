@@ -10,6 +10,7 @@ from pathlib import Path
 import datalake_paths as dp
 from reflector.analysis import CorrelationAnalyzer
 from reflector.dashboard import create_app
+from reflector.dashboard.app import ensure_dashboard_secret, print_login_hint
 from reflector.database import ReflectionDB
 from reflector.importers import HealthImporter, StravaImporter
 from reflector.reports import MonthlyReportGenerator
@@ -216,11 +217,15 @@ def serve_dashboard(args):
         return 1
     host_label = "localhost"
     print(f"Starting dashboard on http://{host_label}:{args.port}")
+    secret, generated = ensure_dashboard_secret()
+    print_login_hint(args.port, secret, generated)
     print("Press Ctrl+C to stop")
 
     try:
-        app = create_app(args.database)
-        app.run(host=args.host, port=args.port, debug=args.debug)
+        app = create_app(args.database, secret=secret)
+        # Werkzeug's interactive debugger answers outside the app's secret check,
+        # and its PIN is derived from values any local account can read.
+        app.run(host=args.host, port=args.port, debug=args.debug, use_debugger=False)
     except KeyboardInterrupt:
         print("\nShutting down...")
     except Exception as e:

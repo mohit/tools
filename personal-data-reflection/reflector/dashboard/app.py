@@ -1,18 +1,113 @@
 """Flask web application for personal data reflection dashboard."""
 
+import hashlib
+import hmac
 import math
+import os
+import secrets
 from datetime import datetime, timedelta
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, redirect, render_template, request
 
 from reflector.analysis import CorrelationAnalyzer, InsightGenerator, PatternDetector
 from reflector.database import ReflectionDB
 
+SECRET_ENV = "REFLECT_DASHBOARD_SECRET"
+LOGIN_PARAM = "token"
 
-def create_app(db_path: str = "./data/reflection.duckdb"):
-    """Create and configure Flask app."""
+
+def ensure_dashboard_secret() -> tuple[str, bool]:
+    """Return the dashboard secret, generating one into the environment if unset.
+
+    The value lives in the environment so the debug reloader's child process
+    serves with the same secret as the parent that printed the login URL.
+    Returns ``(secret, generated)``.
+    """
+    secret = os.environ.get(SECRET_ENV, "")
+    if secret:
+        return secret, False
+    secret = secrets.token_urlsafe(32)
+    os.environ[SECRET_ENV] = secret
+    return secret, True
+
+
+def print_login_hint(port: int, secret: str, generated: bool) -> None:
+    """Tell the owner how to open the dashboard; only once per reloader pair."""
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        return
+    if generated:
+        print(f"Open http://localhost:{port}/?{LOGIN_PARAM}={secret}")
+    else:
+        print(f"Open http://localhost:{port}/?{LOGIN_PARAM}=<value of {SECRET_ENV}>")
+    print(f"API clients send the header: Authorization: Bearer <value of {SECRET_ENV}>")
+
+
+def create_app(db_path: str = "./data/reflection.duckdb", secret: str | None = None):
+    """Create and configure Flask app.
+
+    Every request must present the dashboard secret (``secret`` or, when not
+    given, ``REFLECT_DASHBOARD_SECRET`` read now). With no secret the app
+    refuses every request.
+    """
     app = Flask(__name__)
     app.config['DB_PATH'] = db_path
+
+    if secret is None:
+        secret = os.environ.get(SECRET_ENV, "")
+    secret_bytes = secret.encode() if secret else None
+    if secret_bytes:
+        cookie_value = hmac.new(secret_bytes, b"reflect-dashboard-cookie", hashlib.sha256).hexdigest()
+        # Cookies are shared across ports on one host; a per-secret name keeps
+        # two dashboards from overwriting each other's login.
+        cookie_name = "reflect_dashboard_" + hashlib.sha256(cookie_value.encode()).hexdigest()[:12]
+    else:
+        cookie_value = None
+        cookie_name = None
+
+    def matches(supplied: str | None, expected: bytes | None) -> bool:
+        if not supplied or not expected:
+            return False
+        return hmac.compare_digest(supplied.encode(), expected)
+
+    def unauthorized():
+        response = jsonify({
+            'error': {
+                'code': 'unauthorized',
+                'message': 'Open the login URL printed by `reflect.py serve`, '
+                           f'or send Authorization: Bearer <{SECRET_ENV}>.'
+            }
+        })
+        response.status_code = 401
+        response.headers['WWW-Authenticate'] = 'Bearer'
+        return response
+
+    @app.before_request
+    def require_secret():
+        if not secret_bytes:
+            return unauthorized()
+
+        if request.path == '/' and LOGIN_PARAM in request.args:
+            if request.method != 'GET' or not matches(request.args.get(LOGIN_PARAM), secret_bytes):
+                return unauthorized()
+            response = redirect('./', code=303)
+            response.set_cookie(
+                cookie_name,
+                cookie_value,
+                httponly=True,
+                samesite='Strict',
+            )
+            return response
+
+        header = request.headers.get('Authorization')
+        if header is not None:
+            scheme, _, token = header.partition(' ')
+            if scheme.lower() == 'bearer' and matches(token, secret_bytes):
+                return None
+            return unauthorized()
+
+        if matches(request.cookies.get(cookie_name), cookie_value.encode()):
+            return None
+        return unauthorized()
 
     def clean_nan(data):
         """Recursively replace NaN with None for JSON serialization."""
@@ -347,5 +442,9 @@ def run_server(
     host: str = "127.0.0.1"
 ):
     """Run the Flask development server."""
-    app = create_app(db_path)
-    app.run(host=host, port=port, debug=debug)
+    secret, generated = ensure_dashboard_secret()
+    app = create_app(db_path, secret=secret)
+    print_login_hint(port, secret, generated)
+    # Werkzeug's interactive debugger answers outside the app's secret check,
+    # and its PIN is derived from values any local account can read.
+    app.run(host=host, port=port, debug=debug, use_debugger=False)
