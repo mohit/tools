@@ -7,16 +7,33 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from datalake_paths import atomic_output
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_RAW_ROOT = DEFAULT_RAW_BASE / "apple-music"
 DEFAULT_DOWNLOADS = Path.home() / "Downloads"
 PRIVACY_EXPORT_URL = "https://privacy.apple.com/account"
 
+MAX_DECOMPRESSED_BYTES = 1024**3
+READ_CHUNK_BYTES = 1024 * 1024
+APPLE_EXPORT_ZIP_NAME = re.compile(
+    r"Apple Media Services information( Part \d+ of \d+)?( \(\d+\))?\.zip",
+    re.IGNORECASE,
+)
+
 
 def _find_latest_zip(downloads_dir: Path) -> Path | None:
-    zips = sorted(downloads_dir.glob("*.zip"), key=lambda path: path.stat().st_mtime, reverse=True)
-    return zips[0] if zips else None
+    """Return the newest zip in *downloads_dir* named like Apple's privacy export.
+
+    Any other zip in Downloads is ignored; pass ``--zip-file`` to use one.
+    """
+    candidates = [
+        path
+        for path in downloads_dir.glob("*.zip")
+        if APPLE_EXPORT_ZIP_NAME.fullmatch(path.name) and path.is_file()
+    ]
+    candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    return candidates[0] if candidates else None
 
 
 def _is_play_activity_csv_name(name: str) -> bool:
@@ -26,19 +43,39 @@ def _is_play_activity_csv_name(name: str) -> bool:
     return bool(re.search(r"\bplay\b.*\bactivity\b", normalized))
 
 
+def _copy_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, out_path: Path) -> None:
+    """Stream *info* to *out_path*, refusing once it decompresses past the ceiling.
+
+    The declared size in the zip header is untrusted, so the running total of
+    decompressed bytes is what enforces the limit. Output is published
+    atomically, so a refused member leaves no file and never replaces one.
+    """
+    limit = MAX_DECOMPRESSED_BYTES
+    too_large = OSError(
+        f"Refusing to extract {info.filename!r}: decompressed size exceeds {limit} bytes."
+    )
+    if info.file_size > limit:
+        raise too_large
+
+    with atomic_output(out_path) as tmp, zf.open(info) as src, tmp.open("wb") as dst:
+        total = 0
+        while chunk := src.read(READ_CHUNK_BYTES):
+            total += len(chunk)
+            if total > limit:
+                raise too_large
+            dst.write(chunk)
+
+
 def _extract_play_activity(zip_path: Path, output_root: Path) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     target_dir = output_root / stamp
-    target_dir.mkdir(parents=True, exist_ok=True)
 
     extracted = None
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for name in zf.namelist():
-            if _is_play_activity_csv_name(name):
-                filename = Path(name).name
-                out_path = target_dir / filename
-                with zf.open(name) as src, out_path.open("wb") as dst:
-                    dst.write(src.read())
+        for info in zf.infolist():
+            if _is_play_activity_csv_name(info.filename):
+                out_path = target_dir / Path(info.filename).name
+                _copy_member_bounded(zf, info, out_path)
                 extracted = out_path
                 break
 
@@ -98,7 +135,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--extract",
         action="store_true",
-        help="Extract Play Activity CSV from the provided zip or latest Downloads zip.",
+        help=(
+            "Extract Play Activity CSV from the provided zip, or from the newest "
+            "'Apple Media Services information*.zip' in the downloads directory."
+        ),
     )
     return parser.parse_args()
 
@@ -121,7 +161,10 @@ def main() -> None:
     if args.extract:
         selected_zip = zip_file or _find_latest_zip(downloads_dir)
         if not selected_zip:
-            raise FileNotFoundError(f"No zip file found in {downloads_dir}")
+            raise FileNotFoundError(
+                f"No 'Apple Media Services information*.zip' found in {downloads_dir}. "
+                "Pass --zip-file to extract from a zip with another name."
+            )
         if not selected_zip.exists():
             raise FileNotFoundError(f"Zip file not found: {selected_zip}")
 
