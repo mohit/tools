@@ -55,10 +55,6 @@ SCHEMA_VERSION = 1
 MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024
 BATCH_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-# Browser origins that may call the API: the extension's own pages (Chrome/Edge, Safari, Firefox).
-EXTENSION_ORIGIN_RE = re.compile(
-    r"^(chrome-extension|safari-web-extension|moz-extension)://[A-Za-z0-9._-]+$"
-)
 RECORD_TYPES = {"order", "return"}
 
 # --- schema ------------------------------------------------------------------------------
@@ -195,8 +191,12 @@ class Config:
         )
     )
     export_delay_s: float = 15.0
+    # In-process use only (tests). `serve` always requires a token: other extensions in the
+    # browser can reach the server without sending an Origin, so only a secret keeps them out.
     allow_no_auth: bool = False
-    # Extra exact browser origins allowed besides extension pages (comma list in env).
+    # The only browser origins allowed to call the API, compared exactly (comma list in env):
+    # your installed extension, e.g. chrome-extension://<id> or safari-web-extension://<uuid>.
+    # Any other extension of the same browser has a different id and is refused.
     allowed_origins: frozenset[str] = field(
         default_factory=lambda: frozenset(
             o.strip().rstrip("/")
@@ -732,7 +732,7 @@ def _read_body() -> Any:
 def create_app(config: Config, store: Store | None = None) -> Flask:
     if not config.token and not config.allow_no_auth:
         raise SystemExit(
-            "AMAZON_SYNC_TOKEN is not set. Set it (e.g. `openssl rand -hex 24`) or pass --no-auth."
+            "AMAZON_SYNC_TOKEN is not set. Set it (e.g. `openssl rand -hex 24`)."
         )
     store = store or Store(config.db_path)
     ingestor = Ingestor(config, store)
@@ -758,16 +758,18 @@ def create_app(config: Config, store: Store | None = None) -> Flask:
                 return jsonify(error="unauthorized"), 401
         return None
 
+    allowed_origins = frozenset(config.allowed_origins)
+
     def origin_allowed(origin: str) -> bool:
-        return bool(EXTENSION_ORIGIN_RE.match(origin)) or origin in config.allowed_origins
+        return origin in allowed_origins
 
     @app.before_request
     def reject_foreign_origins() -> Response | None:
         # Browsers attach Origin to cross-site requests. This API holds personal data and has no
-        # web UI, so only the extension's pages (and explicitly configured origins) may call it
-        # from a browser. Without this, a web page could POST records with a "simple" request
-        # (no preflight), or read everything when the server runs with --no-auth.
-        # Non-browser clients (curl, scripts) send no Origin and are unaffected.
+        # web UI, so only the configured extension origins may call it from a browser: not web
+        # pages, and not other extensions (any extension can send its own extension origin).
+        # Clients without an Origin (curl, scripts, and extensions holding host permission for
+        # the server, whose GETs carry none) still need the bearer token.
         origin = request.headers.get("Origin")
         if origin is not None and not origin_allowed(origin):
             return jsonify(error="origin not allowed"), 403
@@ -926,9 +928,6 @@ def config_from_args(args: argparse.Namespace) -> Config:
     cfg = Config(raw_dir=raw_dir, curated_dir=curated_dir, db_path=db_path)
     if getattr(args, "export_delay", None) is not None:
         cfg.export_delay_s = args.export_delay
-    if getattr(args, "no_auth", False):
-        cfg.allow_no_auth = True
-        cfg.token = None
     return cfg
 
 
@@ -936,6 +935,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     cfg = config_from_args(args)
     app = create_app(cfg)
     print(f"[{SERVICE}] db={cfg.db_path} raw={cfg.raw_dir} curated={cfg.curated_dir}")
+    if cfg.allowed_origins:
+        print(f"[{SERVICE}] browser origins: {', '.join(sorted(cfg.allowed_origins))}")
+    else:
+        print(
+            f"[{SERVICE}] no browser origins allowed: set AMAZON_SYNC_ALLOWED_ORIGINS to the "
+            "extension origin shown in its Settings page, or uploads from it get 403",
+            file=sys.stderr,
+        )
     print(f"[{SERVICE}] listening on http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, threaded=True)
     return 0
@@ -1100,11 +1107,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Seconds to debounce parquet export (default 15)",
-    )
-    serve.add_argument(
-        "--no-auth",
-        action="store_true",
-        help="Disable the bearer token (tailnet ACLs only)",
     )
     serve.set_defaults(func=cmd_serve)
 

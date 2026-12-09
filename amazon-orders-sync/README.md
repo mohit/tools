@@ -67,9 +67,9 @@ reboots, use [`server/launchd/com.mohit.tools.amazon-orders-server.plist`](serve
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AMAZON_SYNC_TOKEN` | — (required unless `--no-auth`) | Bearer token the extension sends |
+| `AMAZON_SYNC_TOKEN` | — (required) | Bearer token the extension sends. Required even behind Tailscale: other extensions in your browser can reach the server too, and the token is the one thing they don't have |
 | `AMAZON_SYNC_TAILSCALE_USERS` | — | Optional comma list of tailnet logins allowed (checks the `Tailscale-User-Login` header set by `tailscale serve`) |
-| `AMAZON_SYNC_ALLOWED_ORIGINS` | — | Extra browser origins allowed to call the API. Extension pages (`chrome-extension://`, `safari-web-extension://`, `moz-extension://`) are always allowed; any other browser `Origin` gets 403, so web pages can't read or write your orders even with `--no-auth`. Clients without an `Origin` (curl, scripts) are unaffected. |
+| `AMAZON_SYNC_ALLOWED_ORIGINS` | — | Comma list of the exact browser origins allowed to call the API: your installed extension, as shown in its Settings page (`chrome-extension://<id>`, `safari-web-extension://<uuid>`). Any other browser `Origin`, including other extensions and web pages, gets 403. Clients without an `Origin` (curl, scripts) still need the token. |
 | `DATALAKE_ROOT` | `/Volumes/MoErMedia/datalake.me` | Verified datalake root (see [`datalake-paths/`](../datalake-paths/README.md)). Raw batches go to `raw/amazon/batches/YYYY/MM/DD/`, parquet to `curated/amazon/`, the serving DuckDB to `databases/amazon-orders-sync/amazon.duckdb` |
 | `AMAZON_SYNC_HOST` / `AMAZON_SYNC_PORT` | `127.0.0.1` / `8765` | Bind address |
 
@@ -182,7 +182,9 @@ The project references `dist/safari`, so after `npm run build:safari` just re-ru
 from the app name, which breaks the app/extension id prefix rule and fails the build.
 
 Then open the extension's **Settings**: set the server URL (`https://<host>.<tailnet>.ts.net`)
-and token, and press **Test connection**.
+and token, and press **Test connection**. Settings also shows the extension's origin; add it
+to `AMAZON_SYNC_ALLOWED_ORIGINS` on the server (comma-separated for several browsers) and
+restart the server, or uploads are refused with 403.
 
 ## 3. Use it
 
