@@ -401,7 +401,7 @@ class Store:
     def __init__(self, db_path: Path, read_only: bool = False):
         self.db_path = db_path
         if not read_only:
-            db_path.parent.mkdir(parents=True, exist_ok=True)
+            dp.make_private_dirs(db_path.parent)
         self.con = duckdb.connect(str(db_path), read_only=read_only)
         self.lock = threading.RLock()
         if not read_only:
@@ -1145,7 +1145,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    # DuckDB creates the database and its WAL itself; keep everything owner-only.
+    previous = os.umask(0o077)
+    try:
+        return args.func(args)
+    finally:
+        os.umask(previous)
 
 
 if __name__ == "__main__":

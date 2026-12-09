@@ -28,6 +28,8 @@
     <key>DATALAKE_ROOT</key>
     <string>/Volumes/MoErMedia/datalake.me</string>
   </dict>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>ThrottleInterval</key>
   <integer>60</integer>
   <key>RunAtLoad</key>

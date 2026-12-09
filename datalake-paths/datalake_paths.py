@@ -18,7 +18,9 @@ example an empty ``/Volumes/MoErMedia`` folder on the internal disk).
 Migrated files can share inodes with their historical aliases. Writers must
 never modify an existing file in place; use :func:`atomic_write_bytes`,
 :func:`atomic_write_text`, :func:`publish_file` or :func:`atomic_output`, which
-write a sibling temporary file and atomically rename it over the target.
+write a temporary file in a private sibling directory and atomically rename it
+over the target. Published files are owner-only (0600) and directories these
+helpers create are owner-only (0700), regardless of the process umask.
 
 Standard library only, so each tool can depend on it without extra packages.
 """
@@ -30,6 +32,7 @@ import json
 import os
 import plistlib
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -38,6 +41,9 @@ from pathlib import Path
 DEFAULT_ROOT = Path("/Volumes/MoErMedia/datalake.me")
 IDENTITY_FILE = ".volume-identity.json"
 _AREAS = ("raw", "curated", "catalog", "databases", "artifacts", "state", "versions")
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 _verified: dict[Path, Path] = {}
 
@@ -162,37 +168,69 @@ def state(tool: str, *parts: str) -> Path:
     return area("state", tool, *parts)
 
 
+def make_private_dirs(path: Path | str) -> Path:
+    """Create *path* and any missing parents as owner-only (0700) directories.
+
+    Existing directories are left as they are. Unlike ``Path.mkdir(parents=True)``
+    the mode applies to every created parent, and the umask can only narrow it.
+    """
+    path = Path(path)
+    try:
+        os.mkdir(path, PRIVATE_DIR_MODE)
+    except FileNotFoundError:
+        if path.parent == path:
+            raise
+        make_private_dirs(path.parent)
+        make_private_dirs(path)
+    except OSError:
+        if not path.is_dir():
+            raise
+    return path
+
+
+def open_private_file(path: Path | str, mode: str = "wb"):
+    """Create *path* as a new owner-only (0600) file and open it for writing."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, PRIVATE_FILE_MODE)
+    return os.fdopen(fd, mode)
+
+
 @contextlib.contextmanager
 def atomic_output(target: Path | str, suffix: str = "") -> Iterator[Path]:
-    """Yield a temporary sibling path; on success rename it over *target*.
+    """Yield a temporary path beside *target*; on success rename it over *target*.
 
     Use for writers that need a filename (DuckDB ``COPY``, ``pq.write_table``).
     The existing inode at *target*, and any hard-linked historical alias, is
     never modified.
+
+    The temporary path lives in a fresh owner-only directory, so no other
+    account can open the file while it is written, whatever mode the writer
+    creates it with. The published file is always mode 0600.
     """
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.", suffix=f".tmp{suffix or target.suffix}", dir=target.parent
-    )
-    os.close(fd)
-    tmp = Path(tmp_name)
-    tmp.unlink()  # let the writer create it fresh
+    make_private_dirs(target.parent)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent))
+    tmp = staging / f"{target.name}{suffix}"
     try:
         yield tmp
-        if not tmp.exists():
-            raise RuntimeError(f"Writer did not create {tmp}")
-        with tmp.open("rb") as handle:
-            os.fsync(handle.fileno())
+        try:
+            fd = os.open(tmp, os.O_RDONLY | _O_NOFOLLOW)
+        except FileNotFoundError:
+            raise RuntimeError(f"Writer did not create {tmp}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError(f"Writer did not create a regular file at {tmp}")
+            os.fchmod(fd, PRIVATE_FILE_MODE)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         os.replace(tmp, target)
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            tmp.unlink()
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def atomic_write_bytes(target: Path | str, data: bytes) -> None:
-    with atomic_output(target) as tmp:
-        tmp.write_bytes(data)
+    with atomic_output(target) as tmp, open_private_file(tmp) as out:
+        out.write(data)
 
 
 def atomic_write_text(target: Path | str, text: str, encoding: str = "utf-8") -> None:
@@ -202,7 +240,7 @@ def atomic_write_text(target: Path | str, text: str, encoding: str = "utf-8") ->
 def atomic_append_text(target: Path | str, text: str, encoding: str = "utf-8") -> None:
     """Append by publishing a new file: existing bytes plus *text*."""
     target = Path(target)
-    with atomic_output(target) as tmp, tmp.open("wb") as out:
+    with atomic_output(target) as tmp, open_private_file(tmp) as out:
         if target.exists():
             with target.open("rb") as src:
                 shutil.copyfileobj(src, out)
