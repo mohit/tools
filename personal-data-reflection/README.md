@@ -163,6 +163,10 @@ The tool creates a unified DuckDB database with the following tables:
 - `correlations`: Computed metric correlations
 - `insights`: Generated insights and patterns
 
+Every open sets the database file to `0600` and its directory to `0700`, before DuckDB
+creates anything. The directory is what keeps DuckDB's write-ahead log private, so the
+database must sit in a directory you own; a shared directory such as `/tmp` is refused.
+
 ## Configuration
 
 Create a `config.yaml` file to customize behavior:

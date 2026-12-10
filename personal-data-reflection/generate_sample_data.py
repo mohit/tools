@@ -1,15 +1,11 @@
 import random
 from datetime import datetime, timedelta
-from pathlib import Path
 
-import duckdb
+from reflector.database import connect_private
 
 
 def generate_sample_data(db_path="./data/reflection.duckdb"):
-    db_dir = Path(db_path).parent
-    db_dir.mkdir(parents=True, exist_ok=True)
-
-    con = duckdb.connect(db_path)
+    con = connect_private(db_path)
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS health_metrics (

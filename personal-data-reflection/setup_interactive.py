@@ -93,8 +93,8 @@ def main():
             print(f"Error: Database not found at {db_path}")
             sys.exit(1)
 
-        import duckdb
-        con = duckdb.connect(str(db_path))
+        from reflector.database import connect_private
+        con = connect_private(db_path)
 
         if args.reset_strava:
             print("Clearing Strava data...")
@@ -253,7 +253,8 @@ def main():
     # Check for existing data
     has_health = False
     import duckdb
-    with duckdb.connect(str(db_path)) as conn:
+    from reflector.database import connect_private
+    with connect_private(db_path) as conn:
         try:
             res = conn.execute("SELECT COUNT(*) FROM health_metrics").fetchone()
             has_health = res[0] > 0

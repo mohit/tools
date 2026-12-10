@@ -11,15 +11,12 @@ class DashboardGoalsApiTest(unittest.TestCase):
     """Validate PUT /api/goals payload handling."""
 
     def setUp(self):
-        fd, self.db_path = tempfile.mkstemp(suffix=".duckdb")
-        os.close(fd)
-        os.remove(self.db_path)  # DuckDB needs to create the file itself
+        # The database must live in a directory this account owns, not directly in /tmp.
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = os.path.join(self._tmp.name, "reflection.duckdb")
         self.app = create_app(self.db_path)
         self.client = self.app.test_client()
-
-    def tearDown(self):
-        if os.path.exists(self.db_path):
-            os.remove(self.db_path)
 
     def test_put_goals_rejects_non_numeric_target(self):
         response = self.client.put(
