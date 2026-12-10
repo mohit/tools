@@ -125,10 +125,24 @@ def post(client, env, gz=False):
     return client.post("/v1/ingest", data=body, headers=headers)
 
 
-def test_requires_token_unless_no_auth(cfg):
-    cfg.token = None
+@pytest.mark.parametrize("token", [None, "", "   "])
+def test_requires_token(cfg, token):
+    cfg.token = token
     with pytest.raises(SystemExit):
         srv.create_app(cfg)
+    assert not cfg.db_path.exists()
+
+
+def test_serve_refuses_no_auth(tmp_path, monkeypatch):
+    monkeypatch.delenv("AMAZON_SYNC_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="--no-auth was removed"):
+        srv.main([
+            "serve", "--no-auth",
+            "--db", str(tmp_path / "db.duckdb"),
+            "--raw-dir", str(tmp_path / "raw"),
+            "--curated-dir", str(tmp_path / "curated"),
+        ])
+    assert list(tmp_path.iterdir()) == []
 
 
 EXT = "safari-web-extension://3F1C2B7A-1234-4C2E-9F00-ABCDEF012345"
@@ -157,13 +171,9 @@ def test_web_pages_cannot_read_or_write(client, origin):
     assert res.status_code == 403
 
 
-def test_no_auth_server_still_refuses_web_pages(cfg):
-    cfg.token = None
-    cfg.allow_no_auth = True
-    client = srv.create_app(cfg).test_client()
-    assert client.get("/v1/orders").status_code == 200
-    assert client.get("/v1/orders", headers={"Origin": "https://evil.example"}).status_code == 403
-    assert client.get("/v1/orders", headers={"Origin": EXT}).status_code == 200
+def test_extension_origin_still_needs_the_token(client):
+    assert client.get("/v1/orders", headers={"Origin": EXT}).status_code == 401
+    assert client.get("/v1/orders", headers={"Origin": EXT, **auth()}).status_code == 200
 
 
 def test_configured_extra_origin(cfg):
@@ -195,6 +205,11 @@ def test_tailscale_identity_allowlist(cfg):
         ).status_code
         == 200
     )
+    # The header is client-controlled on a direct connection; it never stands in for the token.
+    spoofed = {"Tailscale-User-Login": "me@example.com"}
+    assert c.get("/v1/stats", headers=spoofed).status_code == 401
+    assert c.get("/v1/orders", headers=spoofed).status_code == 401
+    assert c.post("/v1/ingest", json=envelope([order_record()]), headers=spoofed).status_code == 401
     app.extensions["amazon_sync"]["store"].close()
 
 
