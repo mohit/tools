@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import requests
+from private_output import private_writes
 
 API = "https://ws.audioscrobbler.com/2.0/"
 
@@ -182,12 +183,15 @@ def merge_raw_monthly_jsonl(rows: list[dict], raw_dir: Path = RAW) -> None:
     if not rows:
         return
 
-    raw_dir.mkdir(parents=True, exist_ok=True)
-
     by_month: dict[Path, list[dict]] = defaultdict(list)
     for row in rows:
         by_month[month_file_for_uts(raw_dir, int(row["uts"]))].append(_serialize_row(row))
 
+    with private_writes(raw_dir):
+        _merge_months(by_month)
+
+
+def _merge_months(by_month: dict[Path, list[dict]]) -> None:
     for month_file, month_rows in by_month.items():
         merged: dict[tuple, dict] = {}
 
@@ -221,12 +225,13 @@ def append_parquet_partitions(df: pd.DataFrame):
     df["year"] = df["played_at_utc"].dt.year.astype(int)
     df["month"] = df["played_at_utc"].dt.month.astype(int)
 
-    for (y, m), g in df.groupby(["year", "month"]):
-        part_dir = CURATED / f"year={y:04d}" / f"month={m:02d}"
-        part_dir.mkdir(parents=True, exist_ok=True)
-        out_file = part_dir / f"scrobbles_{int(time.time())}.parquet"
-        table = pa.Table.from_pandas(g.drop(columns=["year", "month"]), preserve_index=False)
-        pq.write_table(table, out_file)
+    with private_writes(CURATED):
+        for (y, m), g in df.groupby(["year", "month"]):
+            part_dir = CURATED / f"year={y:04d}" / f"month={m:02d}"
+            part_dir.mkdir(parents=True, exist_ok=True)
+            out_file = part_dir / f"scrobbles_{int(time.time())}.parquet"
+            table = pa.Table.from_pandas(g.drop(columns=["year", "month"]), preserve_index=False)
+            pq.write_table(table, out_file)
 
 
 def main():

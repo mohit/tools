@@ -17,6 +17,7 @@ from typing import Any
 
 import datalake_paths as dp
 import duckdb
+from private_output import private_umask, private_writes
 
 ROOT = dp.configured_root()
 LASTFM_GLOB = str(ROOT / "curated/lastfm/scrobbles/**/*.parquet")
@@ -911,55 +912,56 @@ def write_playlist_files(
         "apple_music_url",
         "musicbrainz_track_id",
     )
-    with csv_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-        for position, track in enumerate(tracks, start=1):
-            apple = track.get("apple") or {}
-            writer.writerow(
+    with private_writes(OUTPUT_DIR):
+        with csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for position, track in enumerate(tracks, start=1):
+                apple = track.get("apple") or {}
+                writer.writerow(
+                    {
+                        "position": position,
+                        "title": track["track"],
+                        "artist": track["artist"],
+                        "album": track["album"] or "",
+                        "duration": format_duration(track["duration_seconds"]),
+                        "duration_seconds": track["duration_seconds"],
+                        "lastfm_scrobbles": track["plays"],
+                        "first_heard": track["first_heard"].date().isoformat(),
+                        "last_heard": track["last_heard"].date().isoformat(),
+                        "apple_genre": apple.get("Genre") or "",
+                        "apple_favorite": apple.get("Favorite Status - Track") is True,
+                        "apple_music_url": apple_url(track),
+                        "musicbrainz_track_id": track["mbid_track"] or "",
+                    }
+                )
+
+        txt_path.write_text(
+            "\n".join(f"{track['artist']} — {track['track']}" for track in tracks) + "\n",
+            encoding="utf-8",
+        )
+
+        payload = {
+            "title": spec.title,
+            "description": spec.description,
+            "tracks": [
                 {
                     "position": position,
                     "title": track["track"],
                     "artist": track["artist"],
-                    "album": track["album"] or "",
-                    "duration": format_duration(track["duration_seconds"]),
+                    "album": track["album"],
                     "duration_seconds": track["duration_seconds"],
                     "lastfm_scrobbles": track["plays"],
                     "first_heard": track["first_heard"].date().isoformat(),
                     "last_heard": track["last_heard"].date().isoformat(),
-                    "apple_genre": apple.get("Genre") or "",
-                    "apple_favorite": apple.get("Favorite Status - Track") is True,
-                    "apple_music_url": apple_url(track),
-                    "musicbrainz_track_id": track["mbid_track"] or "",
+                    "apple_music_url": apple_url(track) or None,
                 }
-            )
-
-    txt_path.write_text(
-        "\n".join(f"{track['artist']} — {track['track']}" for track in tracks) + "\n",
-        encoding="utf-8",
-    )
-
-    payload = {
-        "title": spec.title,
-        "description": spec.description,
-        "tracks": [
-            {
-                "position": position,
-                "title": track["track"],
-                "artist": track["artist"],
-                "album": track["album"],
-                "duration_seconds": track["duration_seconds"],
-                "lastfm_scrobbles": track["plays"],
-                "first_heard": track["first_heard"].date().isoformat(),
-                "last_heard": track["last_heard"].date().isoformat(),
-                "apple_music_url": apple_url(track) or None,
-            }
-            for position, track in enumerate(tracks, start=1)
-        ],
-    }
-    json_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+                for position, track in enumerate(tracks, start=1)
+            ],
+        }
+        json_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
     return {
         "spec": spec,
@@ -1045,7 +1047,8 @@ def write_readme(results: list[dict[str, Any]], summary: dict[str, Any]) -> None
             "",
         ]
     )
-    (OUTPUT_DIR / "README.md").write_text("\n".join(lines), encoding="utf-8")
+    with private_writes(OUTPUT_DIR):
+        (OUTPUT_DIR / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 def main() -> None:
@@ -1055,7 +1058,8 @@ def main() -> None:
         raise SystemExit(str(exc)) from None
     if OUTPUT_DIR.exists():
         raise SystemExit(f"{OUTPUT_DIR} already exists; refusing to rewrite an existing artifact.")
-    OUTPUT_DIR.mkdir(parents=True)
+    with private_umask():
+        OUTPUT_DIR.mkdir(parents=True)
     rows, summary = load_lastfm_stats()
     by_artist = enrich_stats(rows)
     globally_used: set[tuple[str, str]] = set()

@@ -1,5 +1,6 @@
 import argparse
 import re
+import shutil
 import sys
 import webbrowser
 import zipfile
@@ -7,6 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from datalake_paths import atomic_output
+from private_output import private_output
 
 DEFAULT_RAW_BASE = RAW_ROOT
 DEFAULT_RAW_ROOT = DEFAULT_RAW_BASE / "apple-music"
@@ -29,16 +32,15 @@ def _is_play_activity_csv_name(name: str) -> bool:
 def _extract_play_activity(zip_path: Path, output_root: Path) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     target_dir = output_root / stamp
-    target_dir.mkdir(parents=True, exist_ok=True)
 
     extracted = None
-    with zipfile.ZipFile(zip_path, "r") as zf:
+    with zipfile.ZipFile(zip_path, "r") as zf, private_output(target_dir):
         for name in zf.namelist():
             if _is_play_activity_csv_name(name):
                 filename = Path(name).name
                 out_path = target_dir / filename
-                with zf.open(name) as src, out_path.open("wb") as dst:
-                    dst.write(src.read())
+                with atomic_output(out_path) as tmp, zf.open(name) as src, tmp.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
                 extracted = out_path
                 break
 

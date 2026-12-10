@@ -4,6 +4,7 @@ import duckdb
 # Config
 from config import CATALOG_DB, DATALAKE_ROOT
 from config import CURATED_ROOT as _CURATED_BASE
+from private_output import staged_private_output
 
 CSV_PATH = DATALAKE_ROOT / "scrobbles-clakesnapster-1699153095.csv"
 CURATED_ROOT = _CURATED_BASE / "lastfm/scrobbles"
@@ -42,11 +43,12 @@ def ingest():
     # 2. Write to Parquet (Partitioned)
     # DuckDB's COPY command supports partitioning
     print(f"Writing partitioned parquet to {CURATED_ROOT}...")
-    con.sql(f"""
-        COPY ({query})
-        TO '{CURATED_ROOT}'
-        (FORMAT PARQUET, PARTITION_BY (year, month), OVERWRITE_OR_IGNORE TRUE)
-    """)
+    with staged_private_output(CURATED_ROOT) as staging:
+        con.sql(f"""
+            COPY ({query})
+            TO '{staging}'
+            (FORMAT PARQUET, PARTITION_BY (year, month), OVERWRITE_OR_IGNORE TRUE)
+        """)
 
     # 3. Create a View in the Catalog
     # This view unifies the partitions so you can query 'scrobbles' directly

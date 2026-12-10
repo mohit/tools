@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from private_output import private_output
 
 DEFAULT_RAW_BASE = RAW_ROOT
 
@@ -161,8 +162,11 @@ def _existing_parquet_glob(curated_root: Path) -> str:
 
 
 def process_csv(csv_path: Path, curated_root: Path) -> dict:
-    curated_root.mkdir(parents=True, exist_ok=True)
+    with private_output(curated_root):
+        return _process_csv(csv_path, curated_root)
 
+
+def _process_csv(csv_path: Path, curated_root: Path) -> dict:
     con = duckdb.connect()
     try:
         normalized_query = _build_normalized_query(csv_path)
