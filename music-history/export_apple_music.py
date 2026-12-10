@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from private_files import private_output
+
 
 def get_apple_music_data():
     jxa_script = """
@@ -63,9 +65,9 @@ def main():
     output_path = Path("apple_music_history.jsonl")
     print(f"Writing {len(data)} records to {output_path}...")
 
-    with output_path.open("w") as f:
+    with private_output(output_path, private_parent=False) as f:
         for entry in data:
-            f.write(json.dumps(entry) + "\n")
+            f.write((json.dumps(entry) + "\n").encode("utf-8"))
 
     print("Done.")
 

@@ -1,5 +1,6 @@
 import argparse
 import csv
+import os
 import re
 import shutil
 import time
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import duckdb
 from config import CURATED_ROOT, RAW_ROOT, STATE_ROOT, require_datalake  # noqa: F401
+from private_files import make_tree_private, open_private_dir
 
 DEFAULT_RAW_BASE = RAW_ROOT
 
@@ -226,20 +228,23 @@ SELECT * FROM deduped
         tmp_output = curated_root.parent / f".tmp_play_activity_{int(time.time())}"
         if tmp_output.exists():
             shutil.rmtree(tmp_output)
-        tmp_output.mkdir(parents=True, exist_ok=True)
-
-        con.sql(
-            f"""
+        tmp_fd = open_private_dir(tmp_output)
+        try:
+            con.sql(
+                f"""
 COPY ({merged_query})
 TO '{str(tmp_output).replace("'", "''")}'
 (FORMAT PARQUET, PARTITION_BY (year, month))
 """
-        )
+            )
 
-        parquet_glob = str(tmp_output / "year=*" / "month=*" / "*.parquet").replace("'", "''")
-        total_rows = con.sql(
-            f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
-        ).fetchone()[0]
+            parquet_glob = str(tmp_output / "year=*" / "month=*" / "*.parquet").replace("'", "''")
+            total_rows = con.sql(
+                f"SELECT COUNT(*) FROM read_parquet('{parquet_glob}', hive_partitioning=TRUE)"
+            ).fetchone()[0]
+            make_tree_private(tmp_fd)
+        finally:
+            os.close(tmp_fd)
 
         if curated_root.exists():
             shutil.rmtree(curated_root)
